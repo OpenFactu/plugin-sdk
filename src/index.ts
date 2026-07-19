@@ -12,6 +12,23 @@ export interface HookContext {
 
 export type HookHandler = (ctx: HookContext) => Promise<void> | void;
 
+/** Cliente Drizzle (público o de un tenant) — tipado como `any` aquí porque este
+ * paquete no depende de drizzle-orm; el runtime del server sí lo tipa por completo. */
+export type PluginDrizzleClient = any;
+
+/** Widget de dashboard que un plugin registra programáticamente desde init(). */
+export interface PluginDashboardWidgetInput {
+  id: string;
+  title: string;
+  subtitle?: string;
+  /** Ruta relativa al componente ESM del plugin, ej. "ui/MyWidget.tsx". */
+  component: string;
+  /** Tamaño en la grid de 4 columnas: sm=1, md=2, lg=3, full=4. Default: md. */
+  size?: 'sm' | 'md' | 'lg' | 'full';
+  /** Orden sugerido (menor = antes). Default: 100. */
+  order?: number;
+}
+
 // ── Plugin Context (lo que recibe init()) ──
 
 export interface PluginContext {
@@ -44,6 +61,48 @@ export interface PluginContext {
     onAfterCreate: (tableName: string, handler: HookHandler) => void;
   };
   factuApi: FactuApi;
+  /**
+   * Acceso directo a la base de datos, sin necesidad de registrar un hook.
+   * `forTenant` es la única vía para datos de un tenant — siempre resuelve
+   * el schema físico a través de la tabla Tenant, nunca acepta un nombre de
+   * schema arbitrario (evitando fugas entre tenants).
+   */
+  db: {
+    /** Cliente Drizzle del schema 'public' (Tenant, GlobalUser, PluginField, ...). */
+    public: PluginDrizzleClient;
+    /** Resuelve tenantId → schema del tenant → cliente Drizzle. */
+    forTenant: (tenantId: string) => Promise<PluginDrizzleClient>;
+    /** Módulo de schema tipado del server — tipado `any` en este paquete standalone. */
+    schema: any;
+  };
+  /** Registro programático de UI, alternativa a declarar todo en manifest.json. */
+  widgets: {
+    /** Registra (o actualiza, por id) un widget de dashboard para este plugin. */
+    registerDashboard: (widget: PluginDashboardWidgetInput) => void;
+  };
+  /**
+   * Registra tools de chat de IA (Keiro) propias del plugin — "skills" sin
+   * tocar el core, igual que hooks/carriers/widgets.
+   */
+  aiTools: {
+    /** Registra una tool de chat de IA (Vercel AI SDK `tool()`). La factory
+     * recibe el contexto por-request (tenant, usuario) y debe devolver el
+     * resultado de `tool({...})` del paquete `ai`. Tipado `any` aquí porque
+     * este SDK standalone no depende de `ai`/`zod`; el runtime del server
+     * valida la forma real contra su propio `ChatToolContext`. */
+    register: (name: string, factory: (ctx: AiChatToolContext) => any) => void;
+  };
+}
+
+/** Contexto por-request que recibe la factory de `aiTools.register` — mismo
+ * shape que `ChatToolContext` del server (tools/util.ts), tipado aquí de
+ * forma standalone porque este paquete no depende de drizzle-orm. */
+export interface AiChatToolContext {
+  tenantClient: PluginDrizzleClient;
+  tenantId: string;
+  tenantSchema: string;
+  user: any;
+  apiBase?: string;
 }
 
 // ─────────────────────────────────────────────────────────────────
@@ -379,6 +438,19 @@ export interface PluginModule {
   subTabs?: Array<Omit<PluginSubTab, 'moduleId'>>;
 }
 
+/** Widget de dashboard declarado estáticamente en manifest.json. Mismo shape que
+ * `PluginDashboardWidgetInput` (la variante que se registra por código desde init()). */
+export type PluginDashboardWidget = PluginDashboardWidgetInput;
+
+export interface PluginThemePreset {
+  id: string;
+  label: string;
+  description?: string;
+  colorPrimary: string;
+  colorAccent: string;
+  themeMode: 'light' | 'dark';
+}
+
 export interface PluginManifest {
   name: string;
   version: string;
@@ -393,6 +465,10 @@ export interface PluginManifest {
     modules?: PluginModule[];
     /** Sub-tabs inyectados en módulos existentes. */
     subTabs?: PluginSubTab[];
+    /** Widgets a inyectar en el Dashboard principal. */
+    dashboardWidgets?: PluginDashboardWidget[];
+    /** Presets de tema extra que el plugin aporta al selector de Branding. */
+    themes?: PluginThemePreset[];
   };
 }
 
