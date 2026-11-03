@@ -1,4 +1,17 @@
 import React from 'react';
+import type {
+  FiscalConnector,
+  LocalizationPack,
+  PayrollCalculator,
+  PluginLifecycleContext,
+  PluginReportDefinition,
+  TaxIdValidator,
+  TaxResolver,
+} from './localization';
+
+// Solo los tipos: este entrypoint lo usa también código de navegador. El validador
+// y el lector de paquetes, que usan `fs`, están en `@openfactu/plugin-sdk/localization`.
+export type * from './localization';
 
 // ── Hook Context (lo que recibe un hook al ejecutarse) ──
 
@@ -59,6 +72,58 @@ export interface PluginContext {
   documents: {
     onBeforeCreate: (tableName: string, handler: HookHandler) => void;
     onAfterCreate: (tableName: string, handler: HookHandler) => void;
+    /** Antes de asentar. Lanza para impedirlo. Dentro de la transacción. */
+    onBeforePost: (tableName: string, handler: HookHandler) => void;
+    /** Ya asentado y con su asiento generado. Un fallo aquí no deshace nada. */
+    onAfterPost: (tableName: string, handler: HookHandler) => void;
+    /** Antes de cancelar. Lanza para impedirlo. Dentro de la transacción. */
+    onBeforeCancel: (tableName: string, handler: HookHandler) => void;
+    /** Ya cancelado, dentro de la transacción. */
+    onAfterCancel: (tableName: string, handler: HookHandler) => void;
+    /** Registra un tipo de documento nuevo con todo el flujo genérico. */
+    register: (config: any) => void;
+  };
+  /** Registra adapters de transportista. */
+  carriers: {
+    register: (adapter: any) => void;
+  };
+  /** Normativa desde código. Lo habitual es declararla en `data/` y no llamar a esto. */
+  localization: {
+    register: (pack: LocalizationPack) => void;
+  };
+  /** Reglas de impuestos por línea. Devolver null deja el cálculo estándar. */
+  taxes: {
+    registerResolver: (resolver: TaxResolver) => void;
+  };
+  /** Comprobación de la identificación fiscal de un país, además del formato básico. */
+  taxIds: {
+    registerValidator: (country: string, validate: TaxIdValidator) => void;
+  };
+  /** Cálculo de nómina propio. Recibe el resultado estándar para ajustarlo. */
+  payroll: {
+    registerCalculator: (calculator: PayrollCalculator) => void;
+  };
+  /** Informes legales: aparecen en el catálogo de informes, con PDF neutro. */
+  reports: {
+    register: (definition: PluginReportDefinition) => void;
+  };
+  /** Firma, encadenado y envío a la administración, al asentar y cancelar. */
+  fiscal: {
+    registerConnector: (connector: FiscalConnector) => void;
+  };
+  /**
+   * Traducciones. Lo habitual es dejarlas en `i18n/<idioma>.json`, que se cargan
+   * solas; desde aquí se pueden leer en el servidor.
+   */
+  i18n: {
+    /** Traduce una clave de este plugin. Si no existe, devuelve el texto tal cual. */
+    t: (locale: string, key: string, vars?: Record<string, string | number>) => string;
+    register: (locale: string, catalog: Record<string, unknown>) => void;
+  };
+  /** Avisos cuando una empresa activa o desactiva este plugin. */
+  lifecycle: {
+    onActivate: (handler: (ctx: PluginLifecycleContext) => Promise<void> | void) => void;
+    onDeactivate: (handler: (ctx: PluginLifecycleContext) => Promise<void> | void) => void;
   };
   factuApi: FactuApi;
   /**
@@ -74,6 +139,24 @@ export interface PluginContext {
     forTenant: (tenantId: string) => Promise<PluginDrizzleClient>;
     /** Módulo de schema tipado del server — tipado `any` en este paquete standalone. */
     schema: any;
+    /**
+     * Operadores de Drizzle (`eq`, `and`, `gte`...). Se toman de aquí, sin
+     * instalar `drizzle-orm` en el plugin: tienen que ser los del servidor.
+     */
+    ops: {
+      and: (...conds: any[]) => any;
+      or: (...conds: any[]) => any;
+      eq: (a: any, b: any) => any;
+      ne: (a: any, b: any) => any;
+      gte: (a: any, b: any) => any;
+      lte: (a: any, b: any) => any;
+      inArray: (a: any, b: any[]) => any;
+      isNull: (a: any) => any;
+      isNotNull: (a: any) => any;
+      asc: (a: any) => any;
+      desc: (a: any) => any;
+      sql: any;
+    };
   };
   /** Registro programático de UI, alternativa a declarar todo en manifest.json. */
   widgets: {
@@ -110,7 +193,7 @@ export interface AiChatToolContext {
 // ─────────────────────────────────────────────────────────────────
 
 /** Tipo de documento de negocio. */
-export type DocType = 'SINV' | 'PINV' | 'SO' | 'PO' | 'SDN' | 'PDN';
+export type DocType = 'SINV' | 'PINV' | 'SO' | 'PO' | 'SDN' | 'PDN' | (string & {});
 
 /** Origen de un asiento contable. */
 export type JournalSource =

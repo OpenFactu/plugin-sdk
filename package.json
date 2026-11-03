@@ -1,11 +1,12 @@
 {
   "name": "@openfactu/plugin-sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "SDK oficial para el desarrollo de plugins en la plataforma OpenFactu ERP.",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "files": [
     "dist",
+    "bin",
     "README.md"
   ],
   "scripts": {
@@ -16,13 +17,27 @@
     "access": "public"
   },
   "peerDependencies": {
+    "lucide-react": ">=0.400.0",
     "react": "^19.0.0",
-    "react-dom": "^19.0.0",
-    "lucide-react": ">=0.400.0"
+    "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@types/node": "^20.19.43",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "typescript": "^5.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./localization": {
+      "types": "./dist/localization.d.ts",
+      "default": "./dist/localization.js"
+    }
+  },
+  "bin": {
+    "openfactu-validate-pack": "bin/validate-pack.js"
   }
 }

@@ -74,6 +74,18 @@ export const init = async ({ hooks, migration, documents, app, db, widgets, aiTo
 };
 ```
 
+## Normativa de un pais
+
+La normativa de un pais se publica con JSON en la carpeta `data/` del plugin, sin programar: `pack.json`, `taxes.json`, `accounts.json`, `account-mappings.json`, `payroll-concepts.json`, `document-types.json`, `terminology.json` y `legal-texts.json`. Comprueba el paquete con:
+
+```bash
+npx openfactu-validate-pack .
+```
+
+Las traducciones van en `i18n/<idioma>.json`, tambien sin programar: los textos del plugin bajo `plugins.<id>` y, en un idioma que Keirost no traiga (`i18n/zh.json`), tambien las claves del nucleo. En pantallas, `useTranslation` de `@openfactu/widget-api`. El mismo comando comprueba que esten bien.
+
+Lo que necesita codigo se registra desde `init()`: `taxes.registerResolver`, `taxIds.registerValidator`, `payroll.registerCalculator`, `reports.register` y `fiscal.registerConnector`. Para construir consultas usa `db.schema` y `db.ops`; no instales `drizzle-orm` en el plugin.
+
 ## Tipos disponibles
 
 | Tipo | Descripcion |
