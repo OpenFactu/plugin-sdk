@@ -44,6 +44,66 @@ export interface PluginDashboardWidgetInput {
 
 // ── Plugin Context (lo que recibe init()) ──
 
+export type BatchKind = 'collection' | 'payment';
+
+/** Un movimiento leído de un extracto. El importe, positivo si entra en la cuenta. */
+export interface ParsedStatementLine {
+  date: string;
+  amount: number;
+  valueDate?: string | null;
+  description?: string | null;
+  reference?: string | null;
+  counterparty?: string | null;
+  balance?: number | null;
+}
+
+/** Lee un formato de extracto. Lo que lance se le enseña a quien importa el fichero. */
+export interface StatementParser {
+  id: string;
+  label: string;
+  /** Extensiones que suele tener, sin punto. Solo orienta al elegir. */
+  extensions?: string[];
+  parse: (content: Buffer, fileName: string) => ParsedStatementLine[];
+}
+
+export interface BatchForExport {
+  code: string;
+  kind: BatchKind;
+  chargeDate: string;
+  total: number;
+  createdAt: string;
+  company: { name: string; taxId: string | null };
+  account: {
+    name: string;
+    iban: string | null;
+    swift: string | null;
+    bankName: string | null;
+    creditorId: string | null;
+    currencyCode: string | null;
+  };
+  lines: Array<{
+    id: string;
+    partnerName: string;
+    partnerTaxId: string | null;
+    iban: string | null;
+    swift: string | null;
+    mandateRef: string | null;
+    mandateDate: string | null;
+    amount: number;
+    dueDate: string;
+    invoiceCode: string;
+  }>;
+}
+
+/** Genera el fichero de una remesa. `validate` dice lo que le falta, en palabras de quien la prepara. */
+export interface BatchExporter {
+  id: string;
+  label: string;
+  kinds: BatchKind[];
+  validate?: (batch: BatchForExport) => string[];
+  generate: (batch: BatchForExport) => { fileName: string; contentType: string; content: string };
+}
+
 export interface PluginContext {
   app: any;
   migration: {
@@ -106,6 +166,23 @@ export interface PluginContext {
   /** Informes legales: aparecen en el catálogo de informes, con PDF neutro. */
   reports: {
     register: (definition: PluginReportDefinition) => void;
+  };
+  /** Objetos propios a los que se puede enlazar un campo de usuario. */
+  linkableObjects: {
+    register: (object: {
+      id: string;
+      label: string;
+      table: string;
+      display: string[];
+      search: string[];
+      permissionPath: string;
+      route: string;
+    }) => void;
+  };
+  /** Formatos de los bancos: leer extractos y generar el fichero de una remesa. */
+  bankFormats: {
+    registerStatementParser: (parser: StatementParser) => void;
+    registerBatchExporter: (exporter: BatchExporter) => void;
   };
   /** Firma, encadenado y envío a la administración, al asentar y cancelar. */
   fiscal: {
