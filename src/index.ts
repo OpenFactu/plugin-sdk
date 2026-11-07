@@ -25,7 +25,14 @@ export interface HookContext {
 
 export type HookHandler = (ctx: HookContext) => Promise<void> | void;
 
-/** Cliente Drizzle (público o de un tenant) — tipado como `any` aquí porque este
+/**
+ * Handler de una ruta propia (`routes.register`): `req` y `res` de Express. `req` trae
+ * `tenantId`, `tenantClient` y `user` de quien llama. Lo que lance se responde con su
+ * mensaje y el `statusCode` del error (500 si no lo trae).
+ */
+export type PluginRouteHandler = (req: any, res: any) => unknown | Promise<unknown>;
+
+/** Cliente Drizzle de una empresa — tipado como `any` aquí porque este
  * paquete no depende de drizzle-orm; el runtime del server sí lo tipa por completo. */
 export type PluginDrizzleClient = any;
 
@@ -34,7 +41,7 @@ export interface PluginDashboardWidgetInput {
   id: string;
   title: string;
   subtitle?: string;
-  /** Ruta relativa al componente ESM del plugin, ej. "ui/MyWidget.tsx". */
+  /** Ruta relativa al componente ESM compilado del plugin, ej. "ui/MyWidget.js" (las fuentes no se empaquetan). */
   component: string;
   /** Tamaño en la grid de 4 columnas: sm=1, md=2, lg=3, full=4. Default: md. */
   size?: 'sm' | 'md' | 'lg' | 'full';
@@ -105,27 +112,32 @@ export interface BatchExporter {
 }
 
 export interface PluginContext {
-  app: any;
-  migration: {
-    addCustomField: (opts: {
-      pluginId: string;
-      tableName: CoreTableName | string;
-      fieldName: string;
-      type: 'TEXT' | 'INTEGER' | 'DECIMAL' | 'BOOLEAN' | 'JSONB';
-      label: string;
-    }) => Promise<void>;
-    createTable: (opts: {
-      pluginId: string;
-      tableName: string;
-      columns: Array<{
-        name: string;
-        type: 'TEXT' | 'INTEGER' | 'DECIMAL' | 'BOOLEAN' | 'JSONB' | 'UUID' | 'TIMESTAMP';
-        primaryKey?: boolean;
-        nullable?: boolean;
-        default?: string;
-      }>;
-    }) => Promise<void>;
+  /**
+   * Quién es: `id` es el identificador interno del paquete (la shortId, también en las
+   * URL), `name` el `id` del manifiesto, `version` su versión y `versionKey` la clave de
+   * esta versión (`<versión>-<hash8>`, o `dev` para la copia de desarrollo).
+   */
+  plugin: { id: string; name: string; version: string; versionKey: string };
+  /**
+   * Rutas propias, en `/api/p/<plugin.id>/<ruta>`: `register('GET /resumen', '/items', handler)`.
+   * El método es obligatorio (GET, POST, PUT, PATCH o DELETE) y el permiso tiene que estar en
+   * el catálogo de Keirost; cada petición lo comprueba antes de llegar al handler. No hay rutas
+   * públicas. Cada empresa llega a las de la versión que tiene activa.
+   */
+  routes: {
+    register: (route: string, permission: string, handler: PluginRouteHandler) => void;
   };
+  /**
+   * Nombres de tus tablas y campos en este servidor: la `shortId` (`plugin.id`) no se conoce
+   * hasta instalar. `table('notas')` es `pt_<shortId>_notas` y `field('codigo')`,
+   * `p_<shortId>_codigo`; lanzan si el nombre no vale. Las tablas y los campos los crean las
+   * migraciones de la versión (`migrations/`, ver el README), en cada empresa que la activa.
+   */
+  names: {
+    table: (name: string) => string;
+    field: (name: string) => string;
+  };
+  /** Solo se ejecutan en las empresas que tienen activa esta versión. */
   hooks: {
     register: (event: string, handler: HookHandler) => void;
   };
@@ -140,7 +152,10 @@ export interface PluginContext {
     onBeforeCancel: (tableName: string, handler: HookHandler) => void;
     /** Ya cancelado, dentro de la transacción. */
     onAfterCancel: (tableName: string, handler: HookHandler) => void;
-    /** Registra un tipo de documento nuevo con todo el flujo genérico. */
+    /**
+     * Registra un tipo de documento nuevo con todo el flujo genérico. Sus tablas las crea una
+     * migración (`createTable`) y se referencian con `pgTable(names.table('…'), …)`.
+     */
     register: (config: any) => void;
   };
   /** Registra adapters de transportista. */
@@ -202,7 +217,8 @@ export interface PluginContext {
     onActivate: (handler: (ctx: PluginLifecycleContext) => Promise<void> | void) => void;
     onDeactivate: (handler: (ctx: PluginLifecycleContext) => Promise<void> | void) => void;
   };
-  factuApi: FactuApi;
+  /** Crear documentos con toda la lógica de negocio; solo en empresas con esta versión activa. */
+  factuApi: PluginFactuApi;
   /**
    * Acceso directo a la base de datos, sin necesidad de registrar un hook.
    * `forTenant` es la única vía para datos de un tenant — siempre resuelve
@@ -210,9 +226,10 @@ export interface PluginContext {
    * schema arbitrario (evitando fugas entre tenants).
    */
   db: {
-    /** Cliente Drizzle del schema 'public' (Tenant, GlobalUser, PluginField, ...). */
-    public: PluginDrizzleClient;
-    /** Resuelve tenantId → schema del tenant → cliente Drizzle. */
+    /**
+     * Resuelve tenantId → schema del tenant → cliente Drizzle. Solo para empresas que tienen
+     * activa esta versión del plugin; con cualquier otra, lanza.
+     */
     forTenant: (tenantId: string) => Promise<PluginDrizzleClient>;
     /** Módulo de schema tipado del server — tipado `any` en este paquete standalone. */
     schema: any;
@@ -513,7 +530,14 @@ export interface FactuApiTransaction {
   }): Promise<{ id: string; journalEntryId: string | null }>;
 }
 
-export interface FactuApi {
+/**
+ * La FactuAPI que recibe un plugin en `ctx.factuApi`: crear documentos con el cliente de una
+ * empresa que el plugin ya tiene (`req.tenantClient` en una ruta, `ctx.db` en un hook o un
+ * informe). Todo lo que recibe una empresa (`transaction`, `connect` y el `save` de cada
+ * documento) lanza si esa empresa no tiene activa esta versión del plugin. No trae listado de
+ * empresas, login, sesiones ni cierre de conexiones.
+ */
+export interface PluginFactuApi {
   create(docType: DocType): DiDocument;
   salesInvoice(): DiDocument;
   purchaseInvoice(): DiDocument;
@@ -521,15 +545,22 @@ export interface FactuApi {
   purchaseOrder(): DiDocument;
   salesDeliveryNote(): DiDocument;
   purchaseDeliveryNote(): DiDocument;
-  /** Ejecuta un callback en una transacción atómica. */
+  /** Ejecuta un callback en una transacción atómica del cliente `db`. */
   transaction<T>(
     tenantId: string,
     db: any,
     user: any,
     fn: (tx: FactuApiTransaction) => Promise<T>,
   ): Promise<T>;
-  /** Acceso sin transacción explícita. */
+  /** Acceso sin transacción explícita, con el cliente `db`. */
   connect(tenantId: string, db: any, user: any): FactuApiTransaction;
+}
+
+/**
+ * La FactuAPI completa del servidor, para scripts que se ejecutan junto a él (no la recibe
+ * un plugin: lo suyo es `PluginFactuApi`).
+ */
+export interface FactuApi extends PluginFactuApi {
   getTenants(): Promise<any[]>;
   getTenant(tenantId: string): Promise<any | null>;
   getTenantByName(name: string): Promise<any | null>;
@@ -611,26 +642,9 @@ export interface PluginThemePreset {
   themeMode: 'light' | 'dark';
 }
 
-export interface PluginManifest {
-  name: string;
-  version: string;
-  description?: string;
-  author?: string;
-  logo?: string;
-  ui?: {
-    routes?: PluginRoute[];
-    /** @deprecated Usa `modules` o `subTabs`. */
-    menuItems?: PluginMenuItem[];
-    /** Módulos top-level (icono nuevo en el sidebar). */
-    modules?: PluginModule[];
-    /** Sub-tabs inyectados en módulos existentes. */
-    subTabs?: PluginSubTab[];
-    /** Widgets a inyectar en el Dashboard principal. */
-    dashboardWidgets?: PluginDashboardWidget[];
-    /** Presets de tema extra que el plugin aporta al selector de Branding. */
-    themes?: PluginThemePreset[];
-  };
-}
+/** Manifiesto v2 (para validarlo, `@openfactu/plugin-sdk/manifest`). */
+export type { PluginManifestV2, PluginUiManifest } from './manifest';
+export type PluginManifest = import('./manifest').PluginManifestV2;
 
 // ── Tablas del ERP ──
 

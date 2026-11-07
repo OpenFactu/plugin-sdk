@@ -11,6 +11,7 @@
   ],
   "scripts": {
     "build": "tsc",
+    "test": "node --test \"test/**/*.test.js\"",
     "prepublishOnly": "npm run build"
   },
   "publishConfig": {
@@ -35,6 +36,10 @@
     "./localization": {
       "types": "./dist/localization.d.ts",
       "default": "./dist/localization.js"
+    },
+    "./manifest": {
+      "types": "./dist/manifest.d.ts",
+      "default": "./dist/manifest.js"
     }
   },
   "bin": {

@@ -8,25 +8,28 @@ SDK oficial para desarrollar plugins de [OpenFactu](https://github.com/AngelAced
 npm install @openfactu/plugin-sdk
 ```
 
+> **0.6.0 quita `app` y `db.public`; las rutas van con `routes.register`.** Cada ruta lleva
+> método y permiso (`routes.register('GET /estado', '/items', handler)`) y se sirve en
+> `/api/p/<plugin.id>/estado`, para cada empresa con su versión. `migration` desaparece: las
+> tablas y los campos propios se declaran en `migrations/` (ver [Migraciones](#migraciones)) y
+> se aplican en cada empresa que activa la versión; `names` da sus nombres en el servidor.
+> `db.forTenant` solo da empresas que tienen el plugin activo.
+> `factuApi` es ahora `PluginFactuApi`: crea documentos con el cliente de la empresa que ya
+> tienes (`req.tenantClient`, `ctx.db`), solo en empresas con el plugin activo, y ya no trae
+> `getTenants`, `getTenant`, `getTenantByName`, `getTenantDb`, `login`, `session` ni `disconnect`.
+
 ## Inicio rapido
 
 ```typescript
 import type { PluginContext, HookContext } from '@openfactu/plugin-sdk';
 import { tool } from 'ai';
 import { z } from 'zod';
-import { eq } from 'drizzle-orm';
 
-const PLUGIN_ID = 'mi-plugin';
-
-export const init = async ({ hooks, migration, documents, app, db, widgets, aiTools }: PluginContext) => {
-  // Añadir campo a una tabla
-  await migration.addCustomField({
-    pluginId: PLUGIN_ID,
-    tableName: 'BusinessPartner',
-    fieldName: 'loyalty_points',
-    type: 'INTEGER',
-    label: 'Puntos de fidelidad',
-  });
+export const init = async ({ names, documents, routes, db, widgets, aiTools }: PluginContext) => {
+  // El campo de puntos lo crea una migración (`migrations/001_puntos.json`, ver «Migraciones»):
+  // aquí solo se usa su nombre, que lleva la shortId del plugin en este servidor.
+  const puntos = names.field('loyalty_points');
+  const { sql } = db.ops;
 
   // Hook antes de crear factura
   documents.onBeforeCreate('SalesInvoice', async (ctx: HookContext) => {
@@ -35,24 +38,18 @@ export const init = async ({ hooks, migration, documents, app, db, widgets, aiTo
     }
   });
 
-  // Ruta API personalizada
-  app.get(`/api/plugins/${PLUGIN_ID}/status`, (req, res) => {
-    res.json({ status: 'active' });
+  // Ruta propia: GET /api/p/<plugin.id>/status, con el permiso de artículos
+  routes.register('GET /status', '/items', async (req, res) => {
+    const items = await req.tenantClient.select().from(db.schema.items).limit(5);
+    res.json({ status: 'active', items: items.length });
   });
 
-  // NUEVO: consultar la BD directamente, sin necesidad de un hook
-  const tenants = await db.public.select().from(db.schema.tenants);
-  if (tenants[0]) {
-    const tenantDb = await db.forTenant(tenants[0].id);
-    const items = await tenantDb.select().from(db.schema.items).limit(5);
-    console.log(`Items del tenant ${tenants[0].name}:`, items.length);
-  }
-
-  // NUEVO: registrar un widget de dashboard sin tocar manifest.json
+  // NUEVO: registrar un widget de dashboard sin tocar manifest.json. `component` apunta al
+  // fichero compilado (.js): las fuentes no se empaquetan (ver «Componentes UI»).
   widgets.registerDashboard({
     id: 'mi-plugin-widget',
     title: 'Mi Widget',
-    component: 'ui/MyWidget.tsx',
+    component: 'ui/MyWidget.js',
     size: 'md',
     order: 100,
   });
@@ -63,11 +60,11 @@ export const init = async ({ hooks, migration, documents, app, db, widgets, aiTo
       description: 'Consulta los puntos de fidelidad de un interlocutor.',
       inputSchema: z.object({ partnerId: z.string() }),
       execute: async ({ partnerId }) => {
-        const [row] = await ctx.tenantClient
-          .select()
-          .from(db.schema.businessPartners)
-          .where(eq(db.schema.businessPartners.id, partnerId));
-        return { points: row?.loyalty_points ?? 0 };
+        // `db.schema` solo conoce las columnas del núcleo: un campo `p_*` se lee con SQL.
+        const { rows } = await ctx.tenantClient.execute(
+          sql`SELECT ${sql.identifier(puntos)} AS points FROM "BusinessPartner" WHERE id = ${partnerId}`,
+        );
+        return { points: rows[0]?.points ?? 0 };
       },
     }),
   );
@@ -79,8 +76,10 @@ export const init = async ({ hooks, migration, documents, app, db, widgets, aiTo
 La normativa de un pais se publica con JSON en la carpeta `data/` del plugin, sin programar: `pack.json`, `taxes.json`, `accounts.json`, `account-mappings.json`, `payroll-concepts.json`, `document-types.json`, `terminology.json` y `legal-texts.json`. Comprueba el paquete con:
 
 ```bash
-npx openfactu-validate-pack .
+npx -p @openfactu/plugin-sdk openfactu-validate-pack .
 ```
+
+`openfactu-validate-pack` es el comando que trae este paquete, no un paquete aparte: asi funciona desde cualquier carpeta. Si el plugin ya tiene `@openfactu/plugin-sdk` en sus dependencias, basta `npx openfactu-validate-pack .`, o un script `"validate": "openfactu-validate-pack ."` en su `package.json` para lanzarlo con `npm run validate`.
 
 Las traducciones van en `i18n/<idioma>.json`, tambien sin programar: los textos del plugin bajo `plugins.<id>` y, en un idioma que Keirost no traiga (`i18n/zh.json`), tambien las claves del nucleo. En pantallas, `useTranslation` de `@openfactu/widget-api`. El mismo comando comprueba que esten bien.
 
@@ -90,7 +89,8 @@ Lo que necesita codigo se registra desde `init()`: `taxes.registerResolver`, `ta
 
 | Tipo | Descripcion |
 |------|-------------|
-| `PluginContext` | Lo que recibe `init()`: app, migration, hooks, documents, factuApi, db, widgets, aiTools |
+| `PluginContext` | Lo que recibe `init()`: plugin, routes, names, hooks, documents, factuApi, db, widgets, aiTools... |
+| `PluginRouteHandler` | Handler de una ruta propia registrada con `routes.register()` |
 | `HookContext` | Lo que recibe un hook: tenantId, db, data, user |
 | `PluginInit` | Tipo de la funcion init |
 | `PluginManifest` | Estructura del manifest.json |
@@ -102,15 +102,26 @@ Lo que necesita codigo se registra desde `init()`: `taxes.registerResolver`, `ta
 | `HookEvent` | Eventos de hooks (salesInvoice.beforeCreate, etc.) |
 | `HookHandler` | Tipo del handler de un hook |
 
+### `context.routes` — rutas propias
+
+- `routes.register('MÉTODO /ruta', permiso, handler)` — se sirve en `/api/p/<plugin.id>/ruta`. El método es obligatorio (`GET`, `POST`, `PUT`, `PATCH` o `DELETE`) y la ruta admite parámetros de Express (`/items/:id`). El permiso tiene que estar en el catálogo de Keirost (`/items`, `/documents`, `/sales/invoices`...) y se comprueba en cada petición; no hay rutas públicas. Cada empresa llega a las rutas de la versión que tiene activa. Lo que lance el handler se responde con su mensaje y su `statusCode` (500 si no lo trae).
+
 ### `context.db` — queries a la base de datos sin necesidad de un hook
 
-- `db.public` — cliente Drizzle del schema `public` (Tenant, GlobalUser, PluginField, ...).
-- `db.forTenant(tenantId)` — resuelve `tenantId` → schema físico del tenant → cliente Drizzle. Es la **única** vía para acceder a datos de un tenant: siempre pasa por la tabla `Tenant`, nunca acepta un nombre de schema arbitrario (evita fugas entre tenants).
+- `db.forTenant(tenantId)` — resuelve `tenantId` → schema físico del tenant → cliente Drizzle. Es la **única** vía para acceder a datos de un tenant: siempre pasa por la tabla `Tenant`, nunca acepta un nombre de schema arbitrario (evita fugas entre tenants). Solo da empresas que tienen activa esta versión del plugin.
+- En una ruta, un hook o un informe, la empresa de la petición ya llega en su contexto (`req.tenantClient`, `ctx.db`).
 - `db.schema` — el módulo de schema tipado del server, para construir queries Drizzle en vez de SQL crudo.
 
 ### `context.widgets` — widgets de dashboard programáticos
 
-- `widgets.registerDashboard(widget)` — registra (o actualiza, por `id`) un widget de dashboard desde `init()`, sin necesidad de declararlo en `manifest.json`. Usa el mismo mecanismo ya cableado (Dashboard → `PluginComponentLoader`), así que el `component` apunta a un archivo del propio plugin igual que en `manifest.json`.
+- `widgets.registerDashboard(widget)` — registra (o actualiza, por `id`) un widget de dashboard desde `init()`, sin necesidad de declararlo en `manifest.json`. Usa el mismo mecanismo ya cableado (Dashboard → `PluginComponentLoader`), así que el `component` apunta a un archivo del propio plugin igual que en `manifest.json`: el `.js` compilado. Un `.tsx` solo funciona en la copia de desarrollo; instalado, daría 404.
+
+### Lo que hay que saber de las versiones
+
+- `init()` tiene 30 segundos. Si no termina, la versión no se carga (como si lanzara), las empresas que la tienen quedan bloqueadas y lo que registre después se ignora. `lifecycle.onActivate` y `onDeactivate` tienen el mismo límite: uno que no termina hace fallar esa activación. Un `init` que vence **no se para**: sigue corriendo por detrás, y cada activación o «Reintentar» de esa versión vuelve a llamar a `init`. No dejes trabajo colgado: lo que esperes fuera de tu código (una API, un fichero, una conexión) lleva tu propio tiempo límite y se suelta si vence.
+- Los textos de servidor (`messages` de `i18n/<idioma>.json`) y un idioma nuevo solo cuentan en las empresas que tienen activa esa versión.
+- **Un tipo de documento (`documents.register`) usa la configuración de la primera versión que lo registró:** el registro de documentos es común a todas las empresas, así que sus hooks (`hooks` de la configuración), etiquetas y textos de estado son los de esa versión, también en las empresas que tienen otra. Entre versiones solo puede cambiar lo que no forma parte de su forma (tablas, lado, categoría, stock, eventos y ruta deben coincidir, o la segunda versión no carga). Para que el comportamiento cambie con la versión, usa `documents.onBeforeCreate` y los demás hooks de `documents`, que sí van por versión.
+- **Varias instancias del servidor** tienen que ver la misma carpeta `plugins/`: una instancia que no encuentra la versión de una empresa la bloquea para todas.
 
 ### `context.aiTools` — tools de chat de IA
 
@@ -136,29 +147,168 @@ const Page = () => {
 export default Page;
 ```
 
+En la copia de desarrollo el servidor compila los `.tsx` al vuelo. Una versión instalada no lleva fuentes (`plugin:pack` deja fuera `.ts`, `.tsx` y `.jsx`) y el servidor sirve sus ficheros tal cual, así que cada pantalla y cada widget se compila a un `.js` ESM junto a su fuente, y el manifiesto y `widgets.registerDashboard` apuntan a ese `.js`. React, `react-dom`, `lucide-react`, `@openfactu/ui` y `react-router-dom` se dejan fuera del paquete: los pone el ERP.
+
+```bash
+npx esbuild ui/MyWidget.tsx --bundle --format=esm --jsx=transform \
+  --external:react --external:react-dom --external:lucide-react \
+  --external:@openfactu/ui --external:react-router-dom \
+  --outfile=ui/MyWidget.js
+```
+
+Con `--jsx=transform` el componente usa `React.createElement`: importa `React` en el fichero (`import React from 'react'`).
+
 ## Manifest
+
+Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo que no cumpla) y una clave desconocida es un error.
 
 ```json
 {
-  "name": "Mi Plugin",
+  "manifestVersion": 2,
+  "id": "mi-plugin",
   "version": "1.0.0",
+  "engine": ">=1.0.0 <2.0.0",
+  "name": "Mi Plugin",
   "description": "Descripcion",
   "logo": "Puzzle",
+  "runtime": { "entry": "index.js" },
+  "permissions": [{ "path": "/items", "actions": ["read"] }],
   "ui": {
     "routes": [
       {
-        "path": "/plugin/mi-plugin",
+        "path": "/mi-plugin",
         "title": "Mi Plugin",
         "type": "custom",
-        "config": { "component": "ui/Page.tsx" }
+        "config": { "component": "ui/Page.js" }
       }
     ],
-    "menuItems": [
-      { "label": "Mi Plugin", "path": "/plugin/mi-plugin", "icon": "Puzzle" }
-    ]
+    "subTabs": [{ "moduleId": "apps", "label": "Mi Plugin", "path": "/mi-plugin" }]
   }
 }
 ```
+
+- `id`: minúsculas, números y guiones. Es el nombre de la carpeta del plugin en desarrollo; el servidor le da una clave propia (`shortId`) que es la de las URL.
+- `version`: semver. Cada empresa fija la versión que usa, así que dos empresas pueden tener dos versiones del mismo plugin a la vez.
+- `engine`: comparadores separados por espacios (`>=`, `>`, `<=`, `<`, `=` o la versión sola) contra la versión del motor. Una versión incompatible se instala pero no carga.
+- `runtime.entry`: el fichero con `init`. Sin él, el plugin es solo de datos.
+- `ui`: `routes`, `modules`, `subTabs`, `dashboardWidgets` y `themes`. `ui.menuItems` ya no existe: usa `subTabs` o `modules`. Los componentes se escriben en la copia `dev` en `.tsx` y se empaquetan ya compilados (`.js`).
+- `migrations`: la carpeta de las migraciones (`"migrations/"`) y `minSchema`, ver [Migraciones](#migraciones).
+- `permissions`, `network`, `events`, `jobs` y `secrets` se guardan, pero esta versión del servidor todavía no los aplica.
+
+El zip se genera con `plugin:pack` (en la plataforma) y solo lleva el manifiesto, la entrada, `data/`, `i18n/`, `ui/`, `assets/` y `migrations/`.
+
+## Migraciones
+
+Las tablas y los campos propios no se crean desde `init()`: se declaran en ficheros de la versión y el servidor los aplica en cada empresa, solo en su esquema y en una transacción, así que si algo falla no queda nada a medias. Al activar o cambiar de versión, la empresa sigue en la que tenía; al arrancar el servidor o al recargar la copia `dev`, queda bloqueada con el motivo hasta que se arregle (ver «Cuándo se aplican»).
+
+```json
+{
+  "manifestVersion": 2,
+  "id": "mi-plugin",
+  "version": "1.1.0",
+  "migrations": "migrations/",
+  "minSchema": 0
+}
+```
+
+### Ficheros
+
+- `migrations/NNN_nombre.json`: tres cifras desde `001`, sin huecos ni repetidas, y el nombre en minúsculas, números y `_` (`001_notas.json`, `002_color.json`). En la carpeta no puede haber nada más, ni subcarpetas. Lo oculto (`.gitkeep`, `.DS_Store`, `.git/`) se ignora, igual al empaquetar que en la copia `dev`.
+- Solo cuentan si el manifiesto declara `migrations`.
+- Se validan al empaquetar (`plugin:pack`), al instalar (`plugin:install`) y al cargar la versión, también la copia `dev`: unas que no valen son un fallo de carga, con todos los problemas en el mensaje.
+- Cada fichero lleva `{ "operations": [...] }`, con una operación como mínimo.
+
+### Las tres operaciones
+
+`createTable` crea una tabla tuya, `pt_<shortId>_<table>`: al menos una columna, sin nombres repetidos y una clave primaria como mucho. Una columna sin `nullable` no admite vacío.
+
+```json
+{
+  "operations": [
+    {
+      "op": "createTable",
+      "table": "notas",
+      "label": "Notas",
+      "columns": [
+        { "name": "id", "type": "UUID", "primaryKey": true, "default": "gen_random_uuid()" },
+        { "name": "texto", "type": "TEXT", "nullable": true }
+      ]
+    }
+  ]
+}
+```
+
+`addColumn` añade una columna a una tabla tuya. La columna admite vacío o lleva valor por defecto, y no puede ser clave primaria.
+
+```json
+{
+  "operations": [
+    { "op": "addColumn", "table": "notas", "column": { "name": "nivel", "type": "INTEGER", "default": "0" } }
+  ]
+}
+```
+
+`addField` añade un campo `p_<shortId>_<field>` a una tabla del ERP (`Item`, `BusinessPartner`, `SalesInvoice`…), con su etiqueta, como un campo de usuario. `options` solo con `ENUM` o `MULTISELECT`. No vale para tablas que empiezan por `_` o por `pt_` ni para las internas (`Tenant`, `GlobalUser`, `AuditLog`…). Si la tabla no existe en la empresa, la migración falla al aplicarse.
+
+```json
+{
+  "operations": [
+    {
+      "op": "addField",
+      "table": "BusinessPartner",
+      "field": "loyalty_points",
+      "type": "INTEGER",
+      "label": "Puntos de fidelidad"
+    }
+  ]
+}
+```
+
+- Tipos de columna: `TEXT`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `JSONB`, `UUID` y `TIMESTAMP`.
+- Tipos de campo: `TEXT`, `INTEGER`, `DECIMAL`, `BOOLEAN`, `DATE`, `JSONB`, `ENUM`, `MULTISELECT`, `CURRENCY`, `PERCENT`, `URL`, `EMAIL`, `PHONE`, `COLOR`, `REFERENCE` y `FILE`.
+- Valores por defecto: números, `true`, `false`, `null`, `now()`, `current_timestamp`, `gen_random_uuid()` o un texto simple entre comillas simples (`'pendiente'`).
+- Nombres: letras, números y `_`, sin empezar por un número; con el prefijo, 63 caracteres como mucho.
+- Si el nombre ya está ocupado en la empresa (una tabla creada a mano, un campo de usuario con ese nombre), la migración falla: no se adopta lo que no es tuyo.
+
+### `names`: los nombres en este servidor
+
+La `shortId` del plugin (`plugin.id`) la pone el servidor al instalarlo, así que el código no puede escribir `pt_…` a mano. `names.table('notas')` da `pt_<shortId>_notas` y `names.field('loyalty_points')`, `p_<shortId>_loyalty_points`; los dos lanzan si el nombre no vale. El cliente de una empresa ya apunta a su esquema:
+
+```typescript
+export const init = ({ names, routes, db }: PluginContext) => {
+  const { sql } = db.ops;
+  const notas = sql.identifier(names.table('notas'));
+  routes.register('GET /notas', '/items', async (req, res) => {
+    const { rows } = await req.tenantClient.execute(sql`SELECT id, texto FROM ${notas}`);
+    res.json(rows);
+  });
+};
+```
+
+Un tipo de documento propio (`documents.register`) referencia sus tablas, creadas con `createTable`, con `pgTable(names.table('…'), …)` y esos mismos nombres en `headerPgName`/`linePgName`.
+
+### Solo añaden, y una aplicada no se cambia
+
+- Ninguna operación borra, renombra ni cambia un tipo. Volver a una versión anterior no deshace nada, y desactivar el plugin tampoco toca los datos.
+- Lo aplicado queda anotado en la empresa (`_PluginMigration`), con el hash de cada fichero (los finales de línea no cuentan).
+- Una migración publicada no se edita: si la empresa ya tiene aplicada la `002` y la versión trae otra `002`, se rechaza (`PLUGIN_MIGRATION_MISMATCH`), también al volver atrás y también en la copia `dev`. Para cambiar algo, añade la `003`.
+
+### `minSchema`: a qué versiones se puede volver
+
+`minSchema` (entero, por defecto `0`, como mucho el número de migraciones y mayor que `0` solo con `migrations`) dice: «con el esquema que dejan mis migraciones funcionan las versiones que llegan al menos a la migración `minSchema`». Se anota con cada migración que aplica esa versión. Volver a una versión con menos migraciones de las que tiene la empresa solo se puede si esa versión llega al mayor `minSchema` anotado (`PLUGIN_SCHEMA_INCOMPATIBLE` si no).
+
+Como las operaciones solo añaden, una versión anterior suele funcionar con el esquema nuevo: de ahí el `0` por defecto. Súbelo cuando añadas algo con lo que una anterior ya no funcione, por ejemplo un campo obligatorio que ella no rellenaría.
+
+### SQL libre
+
+Un fichero `NNN_nombre.sql` se aplica tal cual, con la empresa delante en el `search_path`; `{{schema}}` y `{{shortId}}` se sustituyen por el esquema de la empresa y la `shortId` del plugin. Solo se admite en versiones verificadas: en cualquier otra la activación falla (`PLUGIN_MIGRATION_SQL_NOT_ALLOWED`). Con SQL, todo lo que no sean las tres operaciones corre de tu cuenta.
+
+### Cuándo se aplican
+
+- **Al activar o cambiar de versión** en una empresa, antes de su `onActivate`. Si fallan, la empresa sigue en la que tenía.
+- **Al arrancar el servidor**, cada empresa fijada a una versión aplica lo que le falte.
+- **Al recargar la copia `dev`** (guardar con el servidor en marcha, `openfactu plugin push` o `watch`), las empresas que la tienen aplican la migración nueva sin desactivar nada. Mientras la migración nueva no se haya aplicado se puede corregir; aplicada, ya no.
+- Si al arrancar o al recargar una empresa no se puede poner al día, queda bloqueada con el motivo (en Aplicaciones, con «Reintentar»), sus administradores reciben un aviso y las demás siguen. La respuesta de `push` y de la recarga lo cuenta en `migrationErrors`, con el código de cada empresa; un motivo que puede llevar datos del servidor solo sale entero para un SUPERUSER.
 
 ## Desarrollo remoto
 
@@ -173,6 +323,8 @@ openfactu plugin watch --server http://mi-servidor:3000 --client-id ofk_... --cl
 ```
 
 Las dev keys se generan desde la UI del ERP: Plugins > Desarrollo > Generar API Key.
+
+`push` y `watch` solo funcionan con un servidor arrancado con `NODE_ENV=development`: suben la copia de desarrollo (versión `dev`), que solo existe ahí. Con cualquier otro valor, o sin definir, el servidor responde 404 `PLUGIN_DEV_TOOLS_DISABLED` y las claves no sirven. En producción, empaqueta con `plugin:pack` e instala con `plugin:install` desde la consola del servidor.
 
 ## Links
 
