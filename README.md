@@ -310,6 +310,47 @@ Un fichero `NNN_nombre.sql` se aplica tal cual, con la empresa delante en el `se
 - **Al recargar la copia `dev`** (guardar con el servidor en marcha, `openfactu plugin push` o `watch`), las empresas que la tienen aplican la migración nueva sin desactivar nada. Mientras la migración nueva no se haya aplicado se puede corregir; aplicada, ya no.
 - Si al arrancar o al recargar una empresa no se puede poner al día, queda bloqueada con el motivo (en Aplicaciones, con «Reintentar»), sus administradores reciben un aviso y las demás siguen. La respuesta de `push` y de la recarga lo cuenta en `migrationErrors`, con el código de cada empresa; un motivo que puede llevar datos del servidor solo sale entero para un SUPERUSER.
 
+## Publicar una versión
+
+Una versión se publica como una release de GitHub de tu repositorio, y el servidor la instala desde ahí (`openfactu plugin install owner/repo[@tag]`, o «Instalar desde GitHub» en Aplicaciones).
+
+1. **El fichero.** `plugin:pack` deja `plugin-<id>-<versión>.zip` (por ejemplo `plugin-etiquetas-1.3.0.zip`). Sube **uno solo** por release: con ninguno o con varios, la release no se puede instalar.
+2. **La tag.** `v<versión>` (o `<versión>`), igual que el `version` del manifiesto. El `id` y la versión del manifiesto tienen que ser los del nombre del fichero.
+3. **La atestación.** Un workflow mínimo que empaqueta, atestigua y adjunta el zip:
+
+```yaml
+name: release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: openfactu plugin pack . # o tu propio empaquetado: deja plugin-<id>-<versión>.zip
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: plugin-*.zip
+      - run: gh release create "$GITHUB_REF_NAME" plugin-*.zip --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+```
+
+Lo que cuenta es que el zip adjunto a la release sea el mismo que atestigua `subject-path`.
+
+**Qué comprueba el servidor al instalar:** el hash del zip, el manifiesto, que su `engine` admita el servidor, que el `id` y la versión coincidan con el fichero y la tag, y la atestación de procedencia: que el zip salió de ese repositorio y de ese commit. Un repositorio privado queda con la atestación sin comprobar.
+
+**Qué enseña el aviso:** repositorio, tag y commit, la versión, el SHA-256, el estado de la atestación, el nivel (verificada o sin verificar), los permisos que pide y los dominios de red. Quien instala lo acepta de forma explícita.
+
+**Versiones nuevas:** si una versión pide más permisos que la anterior, cada empresa tiene que volver a aceptarlos antes de pasar a ella. Actualizar nunca es automático.
+
+**Niveles:** que una versión sea *verificada* no lo decide ella ni su atestación, sino el catálogo firmado del operador del servidor. Sin esa entrada queda *sin verificar*: se instala, pero aislada (en esta fase no corre en ninguna empresa, salvo que el dueño de un servidor dedicado la dé por suya). El prefijo `openfactu-` en el `id` está reservado a versiones verificadas. El catálogo lo mantiene el operador; el PR para que tu plugin entre en él llega con la plantilla de plugins.
+
 ## Desarrollo remoto
 
 Sube tu plugin a un servidor OpenFactu sin necesidad de acceso SSH:
