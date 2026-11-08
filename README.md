@@ -332,7 +332,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: openfactu plugin pack . # o tu propio empaquetado: deja plugin-<id>-<versión>.zip
+      # Si compilas (esbuild, tsc...), hazlo antes: el zip lleva solo lo compilado.
+      - name: Empaquetar (sin nada de Keirost)
+        run: python3 .github/pack_plugin.py
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: plugin-*.zip
@@ -342,6 +344,54 @@ jobs:
 ```
 
 Lo que cuenta es que el zip adjunto a la release sea el mismo que atestigua `subject-path`.
+
+`.github/pack_plugin.py` empaqueta el repositorio sin necesitar el CLI ni el código de Keirost, con las mismas reglas que `plugin:pack`: `manifest.json`, la entrada (`runtime.entry`), las pantallas que declara el manifiesto, `data/`, `i18n/`, `ui/`, `assets/` y `migrations/` (o la carpeta que diga `migrations`); sin `.ts`, `.tsx` ni `.jsx` y sin nada oculto.
+
+```python
+import json, os, re, zipfile
+
+m = json.load(open("manifest.json", encoding="utf8"))
+SRC = re.compile(r"\.(ts|tsx|jsx)$", re.I)
+picked = {"manifest.json"}
+
+def add(rel):
+    rel = rel.replace("\\", "/")
+    if os.path.isfile(rel) and not SRC.search(rel):
+        picked.add(rel)
+
+if m.get("runtime", {}).get("entry"):
+    add(m["runtime"]["entry"])
+for r in m.get("ui", {}).get("routes", []):
+    c = (r.get("config") or {}).get("component")
+    if isinstance(c, str) and c:
+        add(c)
+for w in m.get("ui", {}).get("dashboardWidgets", []):
+    add(w["component"])
+if m.get("logo"):
+    add(m["logo"])
+
+folders = {"data", "i18n", "ui", "assets", "migrations"}
+if m.get("migrations"):
+    folders.add(m["migrations"].rstrip("/"))
+for folder in folders:
+    for root, dirs, files in os.walk(folder):
+        dirs[:] = [d for d in dirs if not d.startswith(".")]
+        for f in files:
+            if not f.startswith("."):
+                add(os.path.join(root, f))
+
+out = "plugin-%s-%s.zip" % (m["id"], m["version"])
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
+    for name in sorted(picked):  # orden fijo
+        info = zipfile.ZipInfo(name, date_time=(1980, 1, 1, 0, 0, 0))  # fecha fija
+        info.create_system = 3
+        info.external_attr = 0o100644 << 16
+        info.compress_type = zipfile.ZIP_DEFLATED
+        z.writestr(info, open(name, "rb").read())
+print(out, len(picked), "ficheros")
+```
+
+El zip sale igual con el mismo contenido y la misma versión de Python y de zlib del runner. No es idéntico byte a byte al que deja `plugin:pack` (otro compresor), y no hace falta: el servidor fija la versión por el hash del fichero que descarga, y lo que atestigua el workflow es ese mismo fichero. Si cambias de imagen del runner, el hash de una misma versión puede cambiar; vuelve a publicar con otra versión en vez de regenerar la release.
 
 **Qué comprueba el servidor al instalar:** el hash del zip, el manifiesto, que su `engine` admita el servidor, que el `id` y la versión coincidan con el fichero y la tag, y la atestación de procedencia: que el zip salió de ese repositorio y de ese commit. Un repositorio privado queda con la atestación sin comprobar.
 
