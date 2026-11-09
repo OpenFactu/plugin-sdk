@@ -37,3 +37,89 @@ test("minSchema mayor que 0 sin migrations", () => {
     "minSchema: solo tiene sentido con migrations",
   ]);
 });
+
+test("jobs y secrets: las mismas reglas que el servidor", () => {
+  const problems = (over) => validateManifest({ ...MIN, ...over });
+  assert.ok(
+    problems({ jobs: [{ id: "sync", every: "1m" }] }).includes(
+      "jobs.0.every: como mínimo 5m",
+    ),
+  );
+  assert.ok(
+    problems({ jobs: [{ id: "una tarea", every: "15m" }] }).includes(
+      "jobs.0.id: letras, números, guiones y _, empezando por letra (hasta 40)",
+    ),
+  );
+  assert.ok(
+    problems({
+      jobs: [
+        { id: "a", every: "1h" },
+        { id: "a", every: "2h" },
+      ],
+    }).includes("jobs.1.id: repetido"),
+  );
+  assert.ok(
+    problems({
+      secrets: [
+        { id: "apiKey", kind: "text", label: "x" },
+        { id: "apiKey", kind: "text", label: "y" },
+      ],
+    }).includes("secrets.1.id: repetido"),
+  );
+  assert.ok(
+    problems({ jobs: [{ id: "a", every: "05m" }] }).includes(
+      "jobs.0.every: formato: número y m, h o d",
+    ),
+  );
+  assert.deepEqual(
+    problems({
+      jobs: [{ id: "sync", every: "15m" }],
+      secrets: [{ id: "apiKey", kind: "text", label: "x" }],
+    }),
+    [],
+  );
+});
+
+test("jobs y secrets: id no-string, every de 7 cifras y formato malo de secrets.id", () => {
+  const problems = (over) => validateManifest({ ...MIN, ...over });
+  assert.ok(
+    problems({ jobs: [{ id: 5, every: "15m" }] }).includes(
+      "jobs.0.id: Invalid input: expected string, received number",
+    ),
+  );
+  assert.ok(
+    problems({ jobs: [{ every: "15m" }] }).includes(
+      "jobs.0.id: Invalid input: expected string, received undefined",
+    ),
+  );
+  assert.ok(
+    problems({ secrets: [{ id: null, kind: "text", label: "x" }] }).includes(
+      "secrets.0.id: Invalid input: expected string, received null",
+    ),
+  );
+  assert.ok(
+    problems({ jobs: [{ id: "a", every: 15 }] }).includes(
+      "jobs.0.every: Invalid input: expected string, received number",
+    ),
+  );
+  assert.ok(
+    problems({ jobs: [{ id: "a", every: "1000000m" }] }).includes(
+      "jobs.0.every: formato: número y m, h o d",
+    ),
+  );
+  assert.deepEqual(problems({ jobs: [{ id: "a", every: "999999m" }] }), []);
+  assert.ok(
+    problems({
+      secrets: [{ id: "1clave", kind: "text", label: "x" }],
+    }).includes(
+      "secrets.0.id: letras, números, guiones y _, empezando por letra (hasta 40)",
+    ),
+  );
+  assert.ok(
+    problems({
+      secrets: [{ id: "a".repeat(41), kind: "text", label: "x" }],
+    }).includes(
+      "secrets.0.id: letras, números, guiones y _, empezando por letra (hasta 40)",
+    ),
+  );
+});

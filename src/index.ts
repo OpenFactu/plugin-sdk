@@ -111,6 +111,78 @@ export interface BatchExporter {
   generate: (batch: BatchForExport) => { fileName: string; contentType: string; content: string };
 }
 
+/** Lo que reciben los enganches de cobros en `data` (al anular, además `fromOrigin`). */
+export interface PaymentHookData {
+  id: string;
+  kind: 'sales' | 'purchase';
+  invoiceId: string;
+  date: string;
+  amount: number;
+  currencyId: string | null;
+  amountBase: number;
+  paymentMethodId: string | null;
+  bankAccountId: string | null;
+  reference: string;
+  source: string;
+  sourceRef: string | null;
+  notes: string | null;
+  /** Solo al anular: lo deshace la conciliación o la remesa de la que nació el cobro. */
+  fromOrigin?: boolean;
+}
+
+/** Los secretos y certificados que declara el manifiesto, de una empresa. */
+export interface PluginSecretsAccessor {
+  /** El texto puesto por la empresa, o null si no está. Lanza si no está declarado o es de otro tipo. */
+  text(id: string): Promise<string | null>;
+  /** Un certificado PFX y su contraseña, o null si no están puestos. */
+  certificate(id: string): Promise<{ pfx: Buffer; passphrase: string } | null>;
+}
+
+export interface PluginJobContext {
+  tenantId: string;
+  jobId: string;
+  /** El cliente de la empresa, sin transacción. */
+  db: PluginDrizzleClient;
+  secrets: PluginSecretsAccessor;
+  /** Se aborta al vencer el tiempo límite (120 s por defecto). */
+  signal: AbortSignal;
+  /** Cuándo corrió la vez anterior en esta empresa (bien o mal), o null si es la primera. */
+  lastRunAt: Date | null;
+}
+
+export type PluginJobHandler = (ctx: PluginJobContext) => Promise<void> | void;
+
+/** Lo que un plugin pone en el PDF de un documento. */
+export interface PdfContribution {
+  /** Un QR por documento (el del primer contribuidor que lo dé): hasta 1.000 caracteres y 2.331 bytes en UTF-8. */
+  qr?: { payload: string; title?: string; caption?: string };
+  /** Hasta 10 textos por contribuidor y 10 en total por plugin. */
+  texts?: string[];
+}
+
+export interface PdfContributorContext {
+  tenantId: string;
+  /** El cliente de la empresa (o la transacción de quien pide el PDF). */
+  db: any;
+  docType: string;
+  /** La cabecera tal como está en la base (con sus campos `fiscal*` y `p_*`), más `docCode`. */
+  document: any;
+  /** Las líneas tal como están en la base. */
+  lines: any[];
+  /** Idioma del PDF. */
+  locale: string;
+}
+
+export interface PdfContributor {
+  id: string;
+  /** Sin indicar, todos los tipos de documento. */
+  docTypes?: string[];
+  /** Si lanza, no termina a tiempo o se pasa de los límites, el PDF falla con 502 nombrando al plugin. */
+  contribute(
+    ctx: PdfContributorContext,
+  ): Promise<PdfContribution | null | void> | PdfContribution | null | void;
+}
+
 export interface PluginContext {
   /**
    * Quién es: `id` es el identificador interno del paquete (la shortId, también en las
@@ -158,6 +230,46 @@ export interface PluginContext {
      */
     register: (config: any) => void;
   };
+  /**
+   * Cobros y pagos de facturas, vengan de donde vengan (la API, una conciliación, una remesa o
+   * `factuApi`). Los cuatro corren dentro de la transacción del cobro: lanzar en cualquiera lo
+   * deshace todo (a quien cobra le llega como 422 `PAYMENT_HOOK_FAILED` con tu nombre, o con tu
+   * `statusCode` y `code` si los traes). Aplicar un abono no es un cobro y no los dispara.
+   */
+  payments: {
+    /** Antes de guardar un cobro. Lanza para impedirlo. */
+    onBeforeCreate: (handler: HookHandler) => void;
+    /** Ya guardado con su asiento; lanzar lo deshace. `ctx.data` es `PaymentHookData`. */
+    onAfterCreate: (handler: HookHandler) => void;
+    /** Antes de anularlo. Lanza para impedirlo. */
+    onBeforeCancel: (handler: HookHandler) => void;
+    /** Ya anulado, con su contra-asiento; lanzar lo deshace. */
+    onAfterCancel: (handler: HookHandler) => void;
+  };
+  /**
+   * Los secretos y certificados que declara el manifiesto (`secrets`), puestos por la empresa en
+   * Aplicaciones. Nunca salen por la API ni viajan en las copias.
+   */
+  secrets: {
+    /** Solo empresas con esta versión activa; con otra, lanza. */
+    forTenant: (tenantId: string) => PluginSecretsAccessor;
+  };
+  /**
+   * Tareas periódicas que declara el manifiesto (`jobs: [{ id, every }]`, como mínimo `5m`).
+   * `register` con un `id` que no está en el manifiesto, o dos veces el mismo, lanza. Corre en
+   * cada empresa con esta versión activa, nunca dos a la vez en la misma, con tiempo límite y
+   * `signal`. Un fallo espera a la vuelta siguiente.
+   */
+  jobs: {
+    register: (id: string, handler: PluginJobHandler) => void;
+  };
+  /**
+   * Lo que el plugin pone en el PDF de los documentos: un QR y textos, que las plantillas de
+   * fábrica pintan arriba.
+   */
+  pdf: {
+    registerContributor: (contributor: PdfContributor) => void;
+  };
   /** Registra adapters de transportista. */
   carriers: {
     register: (adapter: any) => void;
@@ -199,7 +311,10 @@ export interface PluginContext {
     registerStatementParser: (parser: StatementParser) => void;
     registerBatchExporter: (exporter: BatchExporter) => void;
   };
-  /** Firma, encadenado y envío a la administración, al asentar y cancelar. */
+  /**
+   * Firma, encadenado y envío a la administración. `onPost` no llama a la red: prepara lo que hay
+   * que enviar y lo devuelve en `submission`; la cola lo envía después con `submit`.
+   */
   fiscal: {
     registerConnector: (connector: FiscalConnector) => void;
   };

@@ -1,3 +1,5 @@
+import type { PluginSecretsAccessor } from './index';
+
 /**
  * Normativa de un país o zona. Un paquete se publica sin programar, con JSON en
  * la carpeta `data/` del plugin (`pack.json` y los ficheros de `PACK_SECTION_FILES`).
@@ -391,6 +393,11 @@ export interface FiscalResult {
   fiscalStatus?: string | null;
   fiscalRef?: string | null;
   fiscalSentAt?: Date | null;
+  /**
+   * Lo que hay que enviar a la administración, preparado sin red dentro de la transacción: el
+   * núcleo lo pone en la cola y `submit` lo envía después. `key` evita duplicados (ver el README).
+   */
+  submission?: { payload: unknown; key?: string };
 }
 
 export interface FiscalContext {
@@ -406,11 +413,73 @@ export interface FiscalContext {
   rectifies?: any;
 }
 
+/** Un envío de la cola, tal como lo recibe `submit`. */
+export interface FiscalSubmission {
+  id: string;
+  /** La clave anti-duplicados: la de `submission.key` o, sin ella, la que pone el núcleo. */
+  key: string;
+  event: 'post' | 'cancel';
+  docType: string;
+  documentId: string;
+  /** Lo que devolvió `onPost`/`onCancel` en `submission.payload`. */
+  payload: unknown;
+  /** Número de intento, desde 1. */
+  attempt: number;
+  /** Ya se intentó antes: puede haber llegado a la administración. Envíalo como reenvío. */
+  resend: boolean;
+  /** El último resultado de la administración (un rechazo que se reintenta), o null. */
+  previous: { outcome: string | null; code: string | null; message: string | null } | null;
+  createdAt: Date;
+}
+
+export interface FiscalSubmitContext {
+  tenantId: string;
+  /** El cliente de la empresa, sin transacción. */
+  db: any;
+  /** Los secretos y certificados que declara la versión, de esta empresa. */
+  secrets: PluginSecretsAccessor;
+  /** Se aborta al vencer el tiempo límite: lo que devuelvas después se descarta. */
+  signal: AbortSignal;
+}
+
+export interface FiscalItemResult {
+  /** La `key` del envío al que contesta. */
+  key: string;
+  /** `retry` (o no venir en la respuesta): sigue pendiente y se vuelve a ofrecer. */
+  outcome: 'sent' | 'accepted_with_errors' | 'rejected' | 'retry';
+  ref?: string;
+  code?: string;
+  message?: string;
+}
+
+export interface FiscalSubmitResult {
+  results: FiscalItemResult[];
+  /** Lo que pide la administración esperar antes del siguiente lote; si no, `queue.waitSeconds`. */
+  waitSeconds?: number;
+}
+
 export interface FiscalConnector {
+  /** Letra y luego letras, números, `_` o `-`, hasta 40: es el nombre de su cola (`fiscal:<id>`). */
   id: string;
   name: string;
+  /**
+   * Al asentar, dentro de la transacción: sin red. Lo que devuelva se guarda en la factura y, si
+   * trae `submission`, va a la cola. Lanzar impide asentar.
+   */
   onPost?: (ctx: FiscalContext) => Promise<FiscalResult | void> | FiscalResult | void;
+  /**
+   * Al cancelar un documento ya asentado. Una factura emitida no se cancela: se corrige
+   * con su abono, que pasa por `onPost` con `rectifies`.
+   */
   onCancel?: (ctx: FiscalContext) => Promise<FiscalResult | void> | FiscalResult | void;
+  /**
+   * Envía un lote de la cola, en orden, fuera de toda transacción. Devuelve un resultado por
+   * `key`; lo que falte cuenta como `retry`. Si lanza, todo el lote se reintenta. Sin él, el
+   * conector no puede devolver `submission`.
+   */
+  submit?: (batch: FiscalSubmission[], ctx: FiscalSubmitContext) => Promise<FiscalSubmitResult>;
+  /** Lote (1 a 1.000, 1 por defecto) y espera entre lotes (0 a 86.400 s, 0 por defecto). */
+  queue?: { batchSize?: number; waitSeconds?: number };
 }
 
 export interface PluginLifecycleContext {

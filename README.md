@@ -122,6 +122,123 @@ Lo que necesita codigo se registra desde `init()`: `taxes.registerResolver`, `ta
 - Los textos de servidor (`messages` de `i18n/<idioma>.json`) y un idioma nuevo solo cuentan en las empresas que tienen activa esa versión.
 - **Un tipo de documento (`documents.register`) usa la configuración de la primera versión que lo registró:** el registro de documentos es común a todas las empresas, así que sus hooks (`hooks` de la configuración), etiquetas y textos de estado son los de esa versión, también en las empresas que tienen otra. Entre versiones solo puede cambiar lo que no forma parte de su forma (tablas, lado, categoría, stock, eventos y ruta deben coincidir, o la segunda versión no carga). Para que el comportamiento cambie con la versión, usa `documents.onBeforeCreate` y los demás hooks de `documents`, que sí van por versión.
 - **Varias instancias del servidor** tienen que ver la misma carpeta `plugins/`: una instancia que no encuentra la versión de una empresa la bloquea para todas.
+- **Todo lo de las secciones siguientes (tareas, secretos, cobros, aportar al PDF y envíos a la administración) es solo para versiones verificadas.** Una versión aislada (instalada desde GitHub sin verificar) no se activa en ninguna empresa, así que nada de esto le llega. La fase 6 dará `jobs` y `secrets` a las aisladas por `@openfactu/plugin-sdk/sandbox`; el conector fiscal y la aportación al PDF seguirán siendo cosa de las verificadas.
+
+### Tareas periódicas
+
+Declara la tarea en el manifiesto y regístrala en `init`:
+
+```json
+{ "jobs": [{ "id": "sync", "every": "15m" }] }
+```
+
+```ts
+context.jobs.register('sync', async ({ tenantId, jobId, db, secrets, signal, lastRunAt }) => {
+  // ...
+});
+```
+
+El handler recibe `PluginJobContext`: `tenantId`, `jobId` (la tarea que corre), `db` (el cliente de la empresa, sin transacción), `secrets` (los de esta empresa, como `context.secrets.forTenant(tenantId)`), `signal` (se aborta al vencer el tiempo límite) y `lastRunAt` (cuándo corrió la vez anterior en esta empresa, bien o mal, o `null` la primera vez).
+
+- `every` es como mínimo `5m`. `register` con un `id` que el manifiesto no declara, o dos veces el mismo, lanza.
+- Corre **una vez por empresa** que tiene activa esta versión: en cuanto se activa y después cada `every`. Nunca se solapan dos vueltas en la misma empresa.
+- Una vuelta perdida con el servidor parado se hace **una sola vez** al volver; no se recuperan todas.
+- Tiene un tiempo límite (120 s por defecto) y un `signal` que se aborta al vencer: pásalo a tus `fetch`. Un fallo espera a la vuelta siguiente, y tras 3 seguidos se avisa a los administradores.
+- **No arranques temporizadores (`setInterval`) en `onActivate` ni en `init`**: no se paran al desactivar ni al cambiar de versión. Para trabajo periódico están las tareas.
+
+### Secretos y certificados
+
+Una clave de API o un certificado no van en el código ni en el zip. Decláralos:
+
+```json
+{ "secrets": [{ "id": "apiKey", "kind": "text", "label": "Clave de la API" },
+              { "id": "cert", "kind": "certificate", "label": "Certificado de la empresa" }] }
+```
+
+El administrador de cada empresa los pone en Aplicaciones, en la ficha del plugin. Se leen cuando se necesitan:
+
+```ts
+const secrets = context.secrets.forTenant(tenantId);   // en una tarea o en `submit`, ya viene en `ctx.secrets`
+const key = await secrets.text('apiKey');                // string | null
+const cert = await secrets.certificate('cert');          // { pfx: Buffer, passphrase: string } | null
+```
+
+- Devuelven `null` si no están puestos. Pedir uno no declarado, o con el tipo cambiado, lanza.
+- `forTenant` solo vale para empresas con esta versión activa.
+- Nunca salen por la API ni viajan en las copias de la empresa: al restaurar una copia hay que ponerlos otra vez. No los guardes en tus tablas ni los escribas en un log.
+- Límites: un texto de 1 a 8.192 bytes; un certificado de hasta 64 KB y su contraseña de hasta 1 KB.
+
+### Cobros
+
+```ts
+context.payments.onBeforeCreate(({ data }) => { /* data: PaymentHookData */ });
+context.payments.onAfterCreate(({ db, data }) => { /* ... */ });
+context.payments.onBeforeCancel(({ data }) => { /* ... */ });
+context.payments.onAfterCancel(({ db, data }) => { /* ... */ });
+```
+
+Saltan para todo cobro o pago de una factura, venga de la API, de una conciliación, de una remesa o de `factuApi`. **Los cuatro corren dentro de la transacción del cobro**: `db` es esa transacción, y lanzar en cualquiera, también en un «después», deshace el cobro entero. A quien cobra le llega como 422 `PAYMENT_HOOK_FAILED` con el nombre de tu plugin y tu texto, o tal cual (con su `statusCode` y su `code`) si los traes. Al anular, `data.fromOrigin` dice que lo deshace la conciliación o la remesa de la que nació. Aplicar un abono no es un cobro y no los dispara. No hagas llamadas de red aquí: tardar retiene la transacción.
+
+### Aportar al PDF
+
+```ts
+context.pdf.registerContributor({
+  id: 'qr-fiscal',
+  docTypes: ['SINV'],            // sin indicar, todos
+  contribute: ({ document, lines, locale }) => ({
+    qr: { payload: document.fiscalRef, title: 'Verificable', caption: 'Escanea para comprobar' },
+    texts: ['Factura verificable en la sede electrónica'],
+  }),
+});
+```
+
+Las plantillas de fábrica pintan el QR y los textos arriba. Límites: **un solo QR por documento** (el del primer contribuidor que lo dé), de hasta 1.000 caracteres y **2.331 bytes en UTF-8** (un «€» son 3); `title` y `caption`, hasta 200 caracteres; hasta **10 textos por contribuidor y 10 en total por plugin**, de hasta 1.000 caracteres cada uno. **Si `contribute` lanza, no termina a tiempo o se pasa de los límites, el PDF falla** (502, nombrando a tu plugin): no devuelvas algo a medias. Devolver `null` o nada no aporta nada.
+
+### Envíos a la administración
+
+El conector fiscal (`context.fiscal.registerConnector`) va en dos tiempos, para que facturar no dependa de que la administración conteste:
+
+1. **Preparar, sin red.** `onPost` corre dentro de la transacción de asentar. **No llames a la red**: calcula lo que hay que enviar y devuélvelo en `submission` (`{ payload, key? }`). El núcleo lo deja en la cola del conector (`fiscal:<id>`) en la misma transacción, y la factura queda `pending`. Si `onPost` lanza, la factura no se asienta.
+2. **Enviar.** `submit(batch, { tenantId, db, secrets, signal })` recibe un lote de la cola, **en orden**, fuera de toda transacción, y devuelve `{ results, waitSeconds? }` con un resultado por `key`:
+
+   | `outcome` | Qué pasa |
+   |---|---|
+   | `sent` | Aceptado. Se anota `ref` en la factura. |
+   | `accepted_with_errors` | Aceptado con advertencias (`code`, `message`). |
+   | `rejected` | La administración lo rechaza (`code`, `message`). No se reintenta solo. |
+   | `retry` | Sigue pendiente y se vuelve a ofrecer. Lo mismo si falta en `results`. |
+
+   `queue: { batchSize, waitSeconds }` fija el tamaño del lote (1 a 1.000, 1 por defecto) y la espera entre lotes (0 a 86.400 s); `waitSeconds` en el resultado manda sobre el de `queue` si la administración pide esperar.
+
+- **Reintentos que no se rinden.** Si `submit` lanza, o un elemento vuelve en `retry`, se reintenta tras 1, 5, 15, 30 y 60 minutos, y después cada 60, sin límite: un envío obligatorio no se abandona.
+- **Al menos una vez.** Un lote cortado (el proceso murió, venció el tiempo) puede haber llegado ya a la administración. Se ofrece otra vez con `resend: true` y es cosa del conector no duplicarlo: usa `key` (la clave anti-duplicados, hasta 300 caracteres; sin ella el núcleo pone `<docType>:<documentId>:<event>`) para que la administración reconozca el reenvío, y mira `resend` para pedir «consultar» o enviar como reenvío en vez de crear otro registro.
+- **Corregir un rechazo.** Tras un `rejected`, la persona corrige la causa y pulsa «Reintentar» en la factura. El elemento vuelve a ofrecerse con el **mismo `payload`** y con `previous`: `{ outcome, code, message }` del intento anterior. Es el conector quien decide qué hacer con eso, por ejemplo mandar una subsanación en vez de un alta; así se corrige «según la norma». Si el `payload` hay que rehacerlo, hazlo en `submit` a partir de `ctx.db`.
+- **Anular una factura emitida es emitir su abono.** El abono es una factura rectificativa y pasa por `onPost` (con `rectifies` con la factura que corrige). `onCancel` llega cuando se cancela un documento ya asentado; una factura emitida no se cancela.
+- **Quién envía.** Envía la versión que la empresa tiene activa ahora: al cambiar de versión, la nueva envía lo pendiente si registra un conector con el mismo `id`; con el plugin apagado, la cola espera.
+- **Al restaurar una copia**, lo pendiente queda retenido (`held`) hasta que un administrador lo reanude: la copia puede ser el duplicado de otra empresa y volver a enviar sería un registro doble. Al reanudar, lo ya resuelto por la administración se conserva en `previous`.
+
+```ts
+context.fiscal.registerConnector({
+  id: 'admin',
+  name: 'Administración',
+  queue: { batchSize: 100, waitSeconds: 5 },
+  onPost: ({ document, lines }) => ({
+    fiscalStatus: 'pending',
+    submission: { key: `${document.id}:alta`, payload: buildRecord(document, lines) },
+  }),
+  submit: async (batch, { secrets, signal }) => {
+    const cert = await secrets.certificate('cert');
+    // ...enviar `batch` en orden con `signal`...
+    return {
+      results: batch.map((item) => ({
+        key: item.key,
+        outcome: 'sent',
+        ref: 'CSV-123',
+      })),
+    };
+  },
+});
+```
 
 ### `context.aiTools` — tools de chat de IA
 
@@ -193,7 +310,10 @@ Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo 
 - `runtime.entry`: el fichero con `init`. Sin él, el plugin es solo de datos.
 - `ui`: `routes`, `modules`, `subTabs`, `dashboardWidgets` y `themes`. `ui.menuItems` ya no existe: usa `subTabs` o `modules`. Los componentes se escriben en la copia `dev` en `.tsx` y se empaquetan ya compilados (`.js`).
 - `migrations`: la carpeta de las migraciones (`"migrations/"`) y `minSchema`, ver [Migraciones](#migraciones).
-- `permissions`, `network`, `events`, `jobs` y `secrets` se guardan, pero esta versión del servidor todavía no los aplica.
+- `jobs`: tareas periódicas, `[{ "id": "sync", "every": "15m" }]`. Ver [Tareas periódicas](#tareas-periódicas).
+- `secrets`: secretos y certificados que la empresa pone en Aplicaciones, `[{ "id": "apiKey", "kind": "text" | "certificate", "label": "Clave de la API" }]`. Ver [Secretos y certificados](#secretos-y-certificados).
+- Los `id` de `jobs` y de `secrets`: una letra y luego letras, números, `_` o `-`, hasta 40, sin repetir dentro de su lista. `every` es un número y `m`, `h` o `d` (`15m`, `2h`, `1d`; sin cero delante), y como mínimo `5m`.
+- `permissions`, `network` y `events` se guardan, pero esta versión del servidor todavía no los aplica.
 
 El zip se genera con `plugin:pack` (en la plataforma) y solo lleva el manifiesto, la entrada, `data/`, `i18n/`, `ui/`, `assets/` y `migrations/`.
 

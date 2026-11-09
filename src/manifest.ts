@@ -94,6 +94,50 @@ const ROOT_KEYS = [
 
 type Obj = Record<string, unknown>;
 
+const WORK_ID_RE = /^[A-Za-z][A-Za-z0-9_-]{0,39}$/;
+const WORK_ID_MESSAGE =
+  "letras, números, guiones y _, empezando por letra (hasta 40)";
+const MIN_JOB_EVERY_MS = 5 * 60_000;
+const EVERY_RE = /^([1-9][0-9]{0,5})(m|h|d)$/;
+const UNIT_MS: Record<string, number> = {
+  m: 60_000,
+  h: 3_600_000,
+  d: 86_400_000,
+};
+
+/** `'format'` si no es `<n>m|h|d` (sin cero delante, hasta seis cifras), `'min'` si es menos de 5 minutos. */
+function everyProblem(every: unknown): "format" | "min" | null {
+  const m = typeof every === "string" ? EVERY_RE.exec(every) : null;
+  if (!m) return "format";
+  return Number(m[1]) * UNIT_MS[m[2]] < MIN_JOB_EVERY_MS ? "min" : null;
+}
+
+/** Cómo nombra zod lo recibido en «expected string, received …». */
+function receivedOf(v: unknown): string {
+  if (v === null) return "null";
+  if (Array.isArray(v)) return "array";
+  return typeof v;
+}
+
+/** El id de una tarea o de un secreto: formato y sin repetir dentro de su lista. */
+function workId(
+  obj: Obj,
+  where: string,
+  seen: Set<string>,
+  out: string[],
+): void {
+  const id = obj.id;
+  if (typeof id !== "string") {
+    out.push(
+      `${at(where, "id")}: Invalid input: expected string, received ${receivedOf(id)}`,
+    );
+    return;
+  }
+  if (!WORK_ID_RE.test(id)) out.push(`${at(where, "id")}: ${WORK_ID_MESSAGE}`);
+  else if (seen.has(id)) out.push(`${at(where, "id")}: repetido`);
+  seen.add(id);
+}
+
 function isObj(v: unknown): v is Obj {
   return typeof v === "object" && v !== null && !Array.isArray(v);
 }
@@ -347,16 +391,25 @@ export function validateManifest(input: unknown): string[] {
         out.push(`${key}.${i}: tiene que ser un texto no vacío`);
     });
   }
+  // Mismas reglas que `WORK_ID_RE` y `everyProblem` del servidor (`core/plugins/work/schedule.ts`).
+  const seenJobs = new Set<string>();
   each(list(input, "jobs", "", out), "jobs", out, (j, path) => {
     checkKeys(j, ["id", "every"], path, out);
-    str(j, "id", path, out);
-    if (typeof j.every !== "string" || !/^\d+(m|h|d)$/.test(j.every)) {
+    workId(j, path, seenJobs, out);
+    // Como el servidor: si no es un texto, zod falla antes de llegar a la regla de `every`.
+    const problem = everyProblem(j.every);
+    if (typeof j.every !== "string")
+      out.push(
+        `${path}.every: Invalid input: expected string, received ${receivedOf(j.every)}`,
+      );
+    else if (problem === "format")
       out.push(`${path}.every: formato: número y m, h o d`);
-    }
+    else if (problem === "min") out.push(`${path}.every: como mínimo 5m`);
   });
+  const seenSecrets = new Set<string>();
   each(list(input, "secrets", "", out), "secrets", out, (s, path) => {
     checkKeys(s, ["id", "kind", "label"], path, out);
-    str(s, "id", path, out);
+    workId(s, path, seenSecrets, out);
     oneOf(s, "kind", ["text", "certificate"], path, out);
     str(s, "label", path, out);
   });
