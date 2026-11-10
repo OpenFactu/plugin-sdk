@@ -287,7 +287,7 @@ Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo 
   "engine": ">=1.0.0 <2.0.0",
   "name": "Mi Plugin",
   "description": "Descripcion",
-  "logo": "Puzzle",
+  "logo": "assets/logo.svg",
   "runtime": { "entry": "index.js" },
   "permissions": [{ "path": "/items", "actions": ["read"] }],
   "ui": {
@@ -308,6 +308,7 @@ Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo 
 - `version`: semver. Cada empresa fija la versión que usa, así que dos empresas pueden tener dos versiones del mismo plugin a la vez.
 - `engine`: comparadores separados por espacios (`>=`, `>`, `<=`, `<`, `=` o la versión sola) contra la versión del motor. Una versión incompatible se instala pero no carga.
 - `runtime.entry`: el fichero con `init`. Sin él, el plugin es solo de datos.
+- `logo` y el `icon` de `ui.modules`, `ui.routes` y `ui.subTabs`: el nombre de un icono de Lucide (`"CreditCard"`, también `"credit-card"`) o una imagen del paquete, `"assets/logo.svg"` (`.svg`, `.png`, `.jpg`, `.webp` o `.gif` dentro de `assets/`). La imagen la sirve el servidor en `/api/plugins/load/<plugin.id>/<versión>/assets/…`; la web pone esa dirección sola, porque el plugin no conoce su `shortId` ni la clave de su versión.
 - `ui`: `routes`, `modules`, `subTabs`, `dashboardWidgets` y `themes`. `ui.menuItems` ya no existe: usa `subTabs` o `modules`. Los componentes se escriben en la copia `dev` en `.tsx` y se empaquetan ya compilados (`.js`).
 - `migrations`: la carpeta de las migraciones (`"migrations/"`) y `minSchema`, ver [Migraciones](#migraciones).
 - `jobs`: tareas periódicas, `[{ "id": "sync", "every": "15m" }]`. Ver [Tareas periódicas](#tareas-periódicas).
