@@ -335,6 +335,10 @@ Para integrar un proveedor externo (una pasarela de pago, por ejemplo) sin salir
   `payments.register`, `partners.find/create/update/upsertContact` y `notify.admins` hacen lo
   mismo que la web (numeración, impuestos, asiento, conectores fiscales), sin HTTP y solo en
   empresas con tu versión activa.
+- **Cupones.** `coupons.check(tenantId, code, { itemIds })` dice si un cupón de la empresa vale
+  para esos artículos (o el motivo) y `coupons.get(tenantId, id)` lo lee. Una factura creada con
+  `documents.create(..., { couponId, lines: [{ ..., discountAmount }] })` lleva el cupón ya
+  aplicado por tu pasarela; Keirost lo cuenta como usado al asentarla.
 
 ## Migraciones
 

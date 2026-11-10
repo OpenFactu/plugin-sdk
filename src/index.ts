@@ -196,6 +196,27 @@ export type PluginInboundHandler = (
   req: PluginInboundRequest,
 ) => Promise<{ status: number; body?: unknown }>;
 
+/** Un cupón de descuento de la empresa (Ventas → Cupones). */
+export interface CouponView {
+  id: string;
+  code: string;
+  name: string;
+  /** Porcentaje (0–100] o importe sin impuestos. */
+  kind: 'percent' | 'amount';
+  value: number;
+  /** Cuántas cuotas de una suscripción lo llevan: una, unos meses o siempre. */
+  duration: 'once' | 'repeating' | 'forever';
+  durationMonths: number | null;
+  validFrom: string | null;
+  validUntil: string | null;
+  maxRedemptions: number | null;
+  /** Vacío: todos los artículos. */
+  itemIds: string[];
+  active: boolean;
+  /** Cuándo se cambió por última vez: un plugin que lo copia a su pasarela lo compara. */
+  updatedAt: string;
+}
+
 export interface DocumentSummary {
   id: string;
   docNum: number;
@@ -381,6 +402,21 @@ export interface PluginContext {
   /** Avisos a los administradores de la empresa. */
   notify: {
     admins: (tenantId: string, title: string, body?: string) => Promise<void>;
+  };
+  /**
+   * Los cupones de la empresa. `check` dice si un código vale para unos artículos (o el motivo:
+   * `COUPON_NOT_FOUND`, `COUPON_EXPIRED`, `COUPON_EXHAUSTED`…), sin cliente: el uso por cliente lo
+   * cuenta Keirost al asentar la factura. Una factura que el plugin crea con `couponId` (ya
+   * aplicado por su pasarela, con el descuento en `discountAmount` de sus líneas) lo lleva y lo
+   * cuenta igual.
+   */
+  coupons: {
+    check: (
+      tenantId: string,
+      code: string,
+      opts: { itemIds: string[]; date?: string },
+    ) => Promise<{ coupon: CouponView } | { problem: string }>;
+    get: (tenantId: string, id: string) => Promise<CouponView | null>;
   };
   /**
    * Avisos firmados a una dirección que pone la empresa (`outboundWebhooks: true` en el
