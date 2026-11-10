@@ -288,6 +288,17 @@ export interface PluginContext {
       invoiceId: string,
       opts: { reason: string; seriesPrefix?: string },
     ) => Promise<DocumentSummary>;
+    /**
+     * Manda por correo una factura emitida, con su PDF y el correo de la empresa (Ajustes →
+     * Correo): al email del interlocutor, o a `to`. 409 `DOCUMENT_NOT_ISSUED` (borrador o
+     * cancelada), `PARTNER_NO_EMAIL` o `DOCUMENT_PDF_UNAVAILABLE`; 502 `MAIL_SEND_FAILED`.
+     */
+    send: (
+      tenantId: string,
+      docType: "SINV" | "PINV",
+      id: string,
+      opts?: { to?: string; subject?: string; text?: string },
+    ) => Promise<void>;
     onBeforeCreate: (tableName: string, handler: HookHandler) => void;
     onAfterCreate: (tableName: string, handler: HookHandler) => void;
     /** Antes de asentar. Lanza para impedirlo. Dentro de la transacción. */
