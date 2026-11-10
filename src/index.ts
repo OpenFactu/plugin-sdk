@@ -345,6 +345,8 @@ export interface PluginContext {
    */
   jobs: {
     register: (id: string, handler: PluginJobHandler) => void;
+    /** Que la tarea `id` corra en cuanto pueda en esa empresa (p. ej. tras guardar un webhook). */
+    runSoon: (tenantId: string, id: string) => Promise<void>;
   };
   /**
    * Entradas públicas (webhooks) que declara el manifiesto (`inbound: [{ id }]`): un proveedor
