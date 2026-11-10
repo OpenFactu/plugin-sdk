@@ -123,3 +123,24 @@ test("jobs y secrets: id no-string, every de 7 cifras y formato malo de secrets.
     ),
   );
 });
+
+test("inbound: las mismas reglas de id que el servidor", () => {
+  assert.deepEqual(validateManifest({ ...MIN, inbound: [{ id: "stripe" }] }), []);
+  assert.ok(
+    validateManifest({ ...MIN, inbound: [{ id: "9mal" }] }).includes(
+      "inbound.0.id: letras, números, guiones y _, empezando por letra (hasta 40)",
+    ),
+  );
+  assert.ok(
+    validateManifest({ ...MIN, inbound: [{ id: "a" }, { id: "a" }] }).includes(
+      "inbound.1.id: repetido",
+    ),
+  );
+  assert.ok(validateManifest({ ...MIN, inbound: [{ id: "a", x: 1 }] }).length > 0);
+});
+
+test("outboundWebhooks: solo true o false", () => {
+  assert.deepEqual(validateManifest({ ...MIN, outboundWebhooks: true }), []);
+  assert.deepEqual(validateManifest({ ...MIN, outboundWebhooks: false }), []);
+  assert.ok(validateManifest({ ...MIN, outboundWebhooks: "sí" }).length > 0);
+});

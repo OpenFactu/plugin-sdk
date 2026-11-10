@@ -317,6 +317,24 @@ Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo 
 
 El zip se genera con `plugin:pack` (en la plataforma) y solo lleva el manifiesto, la entrada, `data/`, `i18n/`, `ui/`, `assets/` y `migrations/`.
 
+## Avisos de fuera, avisos a fuera y servicios del motor (0.7.0)
+
+Para integrar un proveedor externo (una pasarela de pago, por ejemplo) sin salir del proceso:
+
+- **Entradas públicas (webhooks).** Declara `"inbound": [{ "id": "stripe" }]` en el manifiesto y
+  registra `inbound.register('stripe', async ({ tenantId, rawBody, headers }) => ({ status: 200 }))`.
+  El proveedor avisa a `POST /api/hooks/<shortId>/<tenantId>/stripe`, sin sesión: comprueba tú la
+  firma con un secreto (`secrets`) sobre `rawBody`. Hasta 1 MB y 60 por minuto; solo llega a
+  empresas con tu versión activa.
+- **Avisos a una dirección de la empresa.** Con `"outboundWebhooks": true` (se pide como permiso
+  al activar), `outbound.enqueue(tenantId, { url, secretId, event, body, key })` lo manda por la
+  cola: solo `https` público, firmado con `x-keirost-signature: sha256=<HMAC-SHA256 del cuerpo>`,
+  en orden, al menos una vez y con reintentos.
+- **Servicios del motor.** `documents.create/post/cancelDraft/findByExternalRef/creditFull`,
+  `payments.register`, `partners.find/create/update/upsertContact` y `notify.admins` hacen lo
+  mismo que la web (numeración, impuestos, asiento, conectores fiscales), sin HTTP y solo en
+  empresas con tu versión activa.
+
 ## Migraciones
 
 Las tablas y los campos propios no se crean desde `init()`: se declaran en ficheros de la versión y el servidor los aplica en cada empresa, solo en su esquema y en una transacción, así que si algo falla no queda nada a medias. Al activar o cambiar de versión, la empresa sigue en la que tenía; al arrancar el servidor o al recargar la copia `dev`, queda bloqueada con el motivo hasta que se arregle (ver «Cuándo se aplican»).

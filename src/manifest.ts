@@ -58,6 +58,10 @@ export interface PluginManifestV2 {
   extensionPoints?: string[];
   jobs?: Array<{ id: string; every: string }>;
   secrets?: Array<{ id: string; kind: "text" | "certificate"; label: string }>;
+  /** Entradas públicas (webhooks): `POST /api/hooks/<shortId>/<tenantId>/<id>`. */
+  inbound?: Array<{ id: string }>;
+  /** Avisos firmados a direcciones que pone la empresa (`outbound.enqueue`). Se pide como red `*`. */
+  outboundWebhooks?: boolean;
   migrations?: string;
   /**
    * D25: la versión que declara las migraciones dice cuál es la más antigua que aún funciona con
@@ -87,6 +91,8 @@ const ROOT_KEYS = [
   "extensionPoints",
   "jobs",
   "secrets",
+  "inbound",
+  "outboundWebhooks",
   "migrations",
   "minSchema",
   "ui",
@@ -413,6 +419,14 @@ export function validateManifest(input: unknown): string[] {
     oneOf(s, "kind", ["text", "certificate"], path, out);
     str(s, "label", path, out);
   });
+  const seenInbound = new Set<string>();
+  each(list(input, "inbound", "", out), "inbound", out, (e, path) => {
+    checkKeys(e, ["id"], path, out);
+    workId(e, path, seenInbound, out);
+  });
+  if (input.outboundWebhooks !== undefined && typeof input.outboundWebhooks !== "boolean") {
+    out.push("outboundWebhooks: tiene que ser true o false");
+  }
   relPath(input, "migrations", "", out, false);
   if (input.minSchema !== undefined) {
     if (

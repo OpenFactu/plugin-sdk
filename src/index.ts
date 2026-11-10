@@ -183,6 +183,51 @@ export interface PdfContributor {
   ): Promise<PdfContribution | null | void> | PdfContribution | null | void;
 }
 
+/** Un aviso que llega a una entrada pública (`inbound`). */
+export interface PluginInboundRequest {
+  tenantId: string;
+  /** El cuerpo tal cual llegó, para comprobar su firma. */
+  rawBody: Buffer;
+  /** Cabeceras en minúsculas. */
+  headers: Record<string, string>;
+}
+
+export type PluginInboundHandler = (
+  req: PluginInboundRequest,
+) => Promise<{ status: number; body?: unknown }>;
+
+export interface DocumentSummary {
+  id: string;
+  docNum: number;
+  status: string;
+  total: number;
+  paymentStatus: string;
+}
+
+export interface PartnerInput {
+  name?: string;
+  nif?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  countryCode?: string | null;
+  groupCode?: string;
+  paymentMethodCode?: string;
+  paymentTermDays?: number;
+  taxGroupCode?: string;
+  documentTypeCode?: string;
+  dunningExcluded?: boolean;
+  billingAddress?: { street: string; city: string; zipCode: string; country: string; countryCode: string };
+}
+
+export interface ContactInput {
+  id?: string;
+  name?: string;
+  role?: string | null;
+  email?: string | null;
+  phone?: string | null;
+  isMain?: boolean;
+}
+
 export interface PluginContext {
   /**
    * Quién es: `id` es el identificador interno del paquete (la shortId, también en las
@@ -213,7 +258,36 @@ export interface PluginContext {
   hooks: {
     register: (event: string, handler: HookHandler) => void;
   };
+  /**
+   * Además de los enganches y `register`, los servicios del motor en proceso (sin HTTP), solo en
+   * empresas con esta versión activa.
+   */
   documents: {
+    /** Borrador con el motor. Sin serie, la de su fecha; con `seriesPrefix`, la de ese prefijo. */
+    create: (
+      tenantId: string,
+      docType: "SINV" | "PINV" | "SO" | "PO" | "SDN" | "PDN",
+      body: Record<string, unknown> & { seriesPrefix?: string },
+    ) => Promise<{ id: string; docNum: number }>;
+    /** Asienta un borrador (asiento, impuestos, bloqueo y conectores fiscales). */
+    post: (tenantId: string, docType: "SINV" | "PINV", id: string) => Promise<void>;
+    /** Cancela un borrador; uno emitido se corrige con su abono (409 `NOT_A_DRAFT`). */
+    cancelDraft: (tenantId: string, docType: "SINV" | "PINV", id: string, reason: string) => Promise<void>;
+    /** La factura con esa referencia externa que no está cancelada, o null. */
+    findByExternalRef: (
+      tenantId: string,
+      docType: "SINV" | "PINV",
+      ref: string,
+    ) => Promise<DocumentSummary | null>;
+    /**
+     * Abono entero, asentado y repetible. Con `seriesPrefix`, a esa serie del periodo abierto o
+     * 409 `RECTIFY_SERIES_MISSING` sin crear nada.
+     */
+    creditFull: (
+      tenantId: string,
+      invoiceId: string,
+      opts: { reason: string; seriesPrefix?: string },
+    ) => Promise<DocumentSummary>;
     onBeforeCreate: (tableName: string, handler: HookHandler) => void;
     onAfterCreate: (tableName: string, handler: HookHandler) => void;
     /** Antes de asentar. Lanza para impedirlo. Dentro de la transacción. */
@@ -237,6 +311,15 @@ export interface PluginContext {
    * `statusCode` y `code` si los traes). Aplicar un abono no es un cobro y no los dispara.
    */
   payments: {
+    /**
+     * Registra un cobro de una factura de venta (o lo devuelto de un abono, en negativo), con su
+     * asiento y sin pasar de lo pendiente. `paymentMethodCode` por código.
+     */
+    register: (
+      tenantId: string,
+      invoiceId: string,
+      p: { date: string; amount: number; reference: string; paymentMethodCode?: string },
+    ) => Promise<{ id: string }>;
     /** Antes de guardar un cobro. Lanza para impedirlo. */
     onBeforeCreate: (handler: HookHandler) => void;
     /** Ya guardado con su asiento; lanzar lo deshace. `ctx.data` es `PaymentHookData`. */
@@ -262,6 +345,40 @@ export interface PluginContext {
    */
   jobs: {
     register: (id: string, handler: PluginJobHandler) => void;
+  };
+  /**
+   * Entradas públicas (webhooks) que declara el manifiesto (`inbound: [{ id }]`): un proveedor
+   * avisa, sin sesión, a `POST /api/hooks/<shortId>/<tenantId>/<id>`. El handler recibe el cuerpo
+   * en bruto (para comprobar su firma) y responde `{ status, body }`. Hasta 1 MB y 60 por minuto.
+   */
+  inbound: {
+    register: (id: string, handler: PluginInboundHandler) => void;
+  };
+  /**
+   * Interlocutores con las reglas de la pantalla: código del contador de su grupo, valores por
+   * defecto por código e identificación fiscal única (409 `PARTNER_NIF_TAKEN` con `partnerId`).
+   */
+  partners: {
+    find: (tenantId: string, by: { nif: string }) => Promise<{ id: string; code: string } | null>;
+    create: (tenantId: string, body: PartnerInput & { code?: string }) => Promise<{ id: string; code: string }>;
+    update: (tenantId: string, id: string, body: PartnerInput) => Promise<void>;
+    /** Sin `id` se crea (con nombre); con `id` se pone al día solo ese. `isMain` se lo quita a los demás. */
+    upsertContact: (tenantId: string, partnerId: string, contact: ContactInput) => Promise<{ id: string }>;
+  };
+  /** Avisos a los administradores de la empresa. */
+  notify: {
+    admins: (tenantId: string, title: string, body?: string) => Promise<void>;
+  };
+  /**
+   * Avisos firmados a una dirección que pone la empresa (`outboundWebhooks: true` en el
+   * manifiesto): https y pública, con `x-keirost-signature: sha256=<HMAC del cuerpo>` hecho con el
+   * secreto `secretId`, en orden, al menos una vez y con reintentos. La misma `key`, una vez.
+   */
+  outbound: {
+    enqueue: (
+      tenantId: string,
+      notice: { url: string; secretId: string; event: string; body: unknown; key?: string },
+    ) => Promise<{ id: string; created: boolean }>;
   };
   /**
    * Lo que el plugin pone en el PDF de los documentos: un QR y textos, que las plantillas de
