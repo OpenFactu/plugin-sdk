@@ -258,9 +258,14 @@ export interface PluginContext {
   plugin: { id: string; name: string; version: string; versionKey: string };
   /**
    * Rutas propias, en `/api/p/<plugin.id>/<ruta>`: `register('GET /resumen', '/items', handler)`.
-   * El método es obligatorio (GET, POST, PUT, PATCH o DELETE) y el permiso tiene que estar en
-   * el catálogo de Keirost; cada petición lo comprueba antes de llegar al handler. No hay rutas
-   * públicas. Cada empresa llega a las de la versión que tiene activa.
+   * El método es obligatorio (GET, POST, PUT, PATCH o DELETE). El permiso es uno del catálogo de
+   * Keirost que un plugin puede tener (los de usuarios, tokens, plugins, webhooks… lanzan) o uno
+   * propio que declaras en `ownPermissions` (`names.permission('aprobar')`). Cada petición lo
+   * comprueba antes de llegar al handler: la persona tiene que tenerlo y, si es del núcleo, la
+   * empresa te lo tiene que haber concedido para esa acción (si no, 403
+   * `PLUGIN_PERMISSION_NOT_GRANTED`); pídelo en `permissions`. Un token de API (`tk_…`) no entra
+   * (403 `PLUGIN_ROUTE_TOKEN_FORBIDDEN`). No hay rutas públicas. Cada empresa llega a las de la
+   * versión que tiene activa.
    */
   routes: {
     register: (route: string, permission: string, handler: PluginRouteHandler) => void;
@@ -274,6 +279,8 @@ export interface PluginContext {
   names: {
     table: (name: string) => string;
     field: (name: string) => string;
+    /** `permission('aprobar')` es `/p/<shortId>/aprobar`; lanza si `ownPermissions` no lo declara. */
+    permission: (id: string) => string;
   };
   /** Solo se ejecutan en las empresas que tienen activa esta versión. */
   hooks: {
@@ -500,6 +507,24 @@ export interface PluginContext {
   };
   /** Crear documentos con toda la lógica de negocio; solo en empresas con esta versión activa. */
   factuApi: PluginFactuApi;
+  /**
+   * La `/api` de este servidor, la misma que usa la web, con un token propio del plugin que se
+   * emite en cada llamada. `forTenant(tenantId)` actúa en segundo plano: solo lo concedido al
+   * plugin y sus permisos propios. `forRequest(req)` actúa por quien hizo la petición de una ruta
+   * propia de esta versión (`req` tal cual lo recibió el handler): la intersección de lo del plugin
+   * y lo de esa persona. Con una petición fabricada, de otra versión, de otro plugin o de un token
+   * de API lanza `PLUGIN_API_NO_ACTOR`. Las dos, y cada llamada de un cliente guardado, lanzan
+   * `PLUGIN_TENANT_NOT_ACTIVE` si la empresa no tiene activa esta versión.
+   *
+   * Cada llamada recibe una ruta que empieza por `/api/` y devuelve `{ status, ok, data }`: un
+   * 4xx/5xx no lanza. Lanza `PLUGIN_API_UNAVAILABLE` con una ruta fuera de `/api/` o si el
+   * servidor aún no escucha, y `PLUGIN_API_FAILED` por un fallo de red o el tiempo límite.
+   * No lo uses dentro de la transacción de un enganche: usa el `db` que recibe.
+   */
+  api: {
+    forTenant: (tenantId: string) => PluginApiClient;
+    forRequest: (req: any) => PluginApiClient;
+  };
   /**
    * Acceso directo a la base de datos, sin necesidad de registrar un hook.
    * `forTenant` es la única vía para datos de un tenant — siempre resuelve
@@ -1006,4 +1031,23 @@ export interface InjectedField {
   fieldName: string;
   fieldType: FieldType;
   label: string;
+}
+
+/** Respuesta de `ctx.api`: un 4xx/5xx llega aquí, no como excepción. */
+export interface PluginApiResponse<T = any> {
+  status: number;
+  ok: boolean;
+  data: T;
+}
+
+/** Cliente de `ctx.api` para una empresa. */
+export interface PluginApiClient {
+  get<T = any>(
+    path: string,
+    query?: Record<string, string | number | boolean>,
+  ): Promise<PluginApiResponse<T>>;
+  post<T = any>(path: string, body?: unknown): Promise<PluginApiResponse<T>>;
+  put<T = any>(path: string, body?: unknown): Promise<PluginApiResponse<T>>;
+  patch<T = any>(path: string, body?: unknown): Promise<PluginApiResponse<T>>;
+  delete<T = any>(path: string): Promise<PluginApiResponse<T>>;
 }

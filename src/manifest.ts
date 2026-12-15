@@ -53,6 +53,12 @@ export interface PluginManifestV2 {
     path: string;
     actions: Array<"read" | "write" | "delete">;
   }>;
+  /**
+   * D80: permisos propios. Quedan como `/p/<shortId>/<id>` (`names.permission(id)`), solo en las
+   * empresas que tienen activa una versión que los declara. `label` puede ser una clave de tus
+   * traducciones, como `name`.
+   */
+  ownPermissions?: Array<{ id: string; label: string; hint?: string }>;
   network?: string[];
   events?: string[];
   extensionPoints?: string[];
@@ -86,6 +92,7 @@ const ROOT_KEYS = [
   "logo",
   "runtime",
   "permissions",
+  "ownPermissions",
   "network",
   "events",
   "extensionPoints",
@@ -110,6 +117,13 @@ const UNIT_MS: Record<string, number> = {
   h: 3_600_000,
   d: 86_400_000,
 };
+
+// Mismas reglas que `OWN_PERMISSION_ID_RE` y `MAX_OWN_PERMISSIONS` del servidor
+// (`core/plugins/identity/permissionRules.ts`).
+const OWN_PERMISSION_ID_RE = /^[a-z][a-z0-9-]{0,39}$/;
+const OWN_PERMISSION_ID_MESSAGE =
+  "minúsculas, números y guiones, empezando por letra (hasta 40)";
+const MAX_OWN_PERMISSIONS = 50;
 
 /** `'format'` si no es `<n>m|h|d` (sin cero delante, hasta seis cifras), `'min'` si es menos de 5 minutos. */
 function everyProblem(every: unknown): "format" | "min" | null {
@@ -251,6 +265,51 @@ function oneOf(
   }
 }
 
+/** ¿Es una ruta del espacio de los permisos de plugin (`/p` o `/p/…`), válida o no? */
+function isPluginSpace(path: string): boolean {
+  return path === "/p" || path.startsWith("/p/");
+}
+
+/** D80: `ownPermissions` con las reglas del servidor (id, repetidos, máximo, `label`, `hint`). */
+function validateOwnPermissions(input: Obj, out: string[]): void {
+  const items = list(input, "ownPermissions", "", out);
+  if (items && items.length > MAX_OWN_PERMISSIONS) {
+    out.push(`ownPermissions: como mucho ${MAX_OWN_PERMISSIONS}`);
+  }
+  const seen = new Set<string>();
+  each(items, "ownPermissions", out, (o, path) => {
+    checkKeys(o, ["id", "label", "hint"], path, out);
+    const id = o.id;
+    if (typeof id !== "string") {
+      out.push(
+        `${at(path, "id")}: Invalid input: expected string, received ${receivedOf(id)}`,
+      );
+    } else if (!OWN_PERMISSION_ID_RE.test(id)) {
+      out.push(`${at(path, "id")}: ${OWN_PERMISSION_ID_MESSAGE}`);
+    } else if (seen.has(id)) {
+      out.push(`${at(path, "id")}: repetido`);
+    }
+    if (typeof id === "string") seen.add(id);
+    if (
+      typeof o.label !== "string" ||
+      o.label.length < 1 ||
+      o.label.length > 200
+    ) {
+      out.push(
+        `${at(path, "label")}: tiene que ser un texto de 1 a 200 caracteres`,
+      );
+    }
+    if (
+      o.hint !== undefined &&
+      (typeof o.hint !== "string" || o.hint.length > 500)
+    ) {
+      out.push(
+        `${at(path, "hint")}: tiene que ser un texto de hasta 500 caracteres`,
+      );
+    }
+  });
+}
+
 function validateUi(ui: unknown, out: string[]): void {
   if (ui === undefined) return;
   if (!isObj(ui)) {
@@ -377,6 +436,12 @@ export function validateManifest(input: unknown): string[] {
     checkKeys(p, ["path", "actions"], path, out);
     if (typeof p.path !== "string" || !p.path.startsWith("/")) {
       out.push(`${path}.path: tiene que empezar por "/"`);
+    } else if (isPluginSpace(p.path.toLowerCase())) {
+      // D82, como `requestedPermissionProblems` del servidor: los propios no se piden (ya los
+      // tienes) y los de otro plugin no se pueden pedir.
+      out.push(
+        `${path}.path: ${p.path} es un permiso de plugin: no se pide en permissions`,
+      );
     }
     if (
       !Array.isArray(p.actions) ||
@@ -386,6 +451,7 @@ export function validateManifest(input: unknown): string[] {
       out.push(`${path}.actions: subconjunto no vacío de read, write, delete`);
     }
   });
+  validateOwnPermissions(input, out);
   (list(input, "network", "", out) ?? []).forEach((h, i) => {
     if (typeof h !== "string" || !/^[a-z0-9.-]+$/i.test(h)) {
       out.push(`network.${i}: tiene que ser un nombre de host`);

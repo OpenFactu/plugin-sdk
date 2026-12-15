@@ -387,6 +387,12 @@ export interface PluginReportDefinition {
   }) => Promise<PluginReportResult> | PluginReportResult;
 }
 
+/**
+ * Lo que dice la factura de su envío a la administración (`fiscalStatus` de la cabecera).
+ * `discarded`: retenido al restaurar una copia y descartado por un administrador.
+ */
+export type FiscalStatus = 'pending' | 'sent' | 'accepted_with_errors' | 'rejected' | 'discarded';
+
 export interface FiscalResult {
   fiscalHash?: string | null;
   fiscalHashPrev?: string | null;

@@ -104,7 +104,7 @@ Lo que necesita codigo se registra desde `init()`: `taxes.registerResolver`, `ta
 
 ### `context.routes` — rutas propias
 
-- `routes.register('MÉTODO /ruta', permiso, handler)` — se sirve en `/api/p/<plugin.id>/ruta`. El método es obligatorio (`GET`, `POST`, `PUT`, `PATCH` o `DELETE`) y la ruta admite parámetros de Express (`/items/:id`). El permiso tiene que estar en el catálogo de Keirost (`/items`, `/documents`, `/sales/invoices`...) y se comprueba en cada petición; no hay rutas públicas. Cada empresa llega a las rutas de la versión que tiene activa. Lo que lance el handler se responde con su mensaje y su `statusCode` (500 si no lo trae).
+- `routes.register('MÉTODO /ruta', permiso, handler)` — se sirve en `/api/p/<plugin.id>/ruta`. El método es obligatorio (`GET`, `POST`, `PUT`, `PATCH` o `DELETE`) y la ruta admite parámetros de Express (`/items/:id`). El permiso es uno del catálogo de Keirost que un plugin puede tener (`/items`, `/documents`, `/sales/invoices`...) o uno propio (`names.permission('aprobar')`), y se comprueba en cada petición; no hay rutas públicas. Con uno del núcleo, además, la empresa te lo tiene que haber concedido para esa acción. Un token de API (`tk_…`) no entra. Ver [Permisos e identidad](#permisos-e-identidad). Cada empresa llega a las rutas de la versión que tiene activa. Lo que lance el handler se responde con su mensaje y su `statusCode` (500 si no lo trae).
 
 ### `context.db` — queries a la base de datos sin necesidad de un hook
 
@@ -251,6 +251,64 @@ context.fiscal.registerConnector({
 
 - `aiTools.register(name, factory)` — registra una tool para el asistente de IA interno (Keiro) sin tocar el core, igual que un hook o un widget. `factory` recibe el contexto por-request (`AiChatToolContext`: `tenantClient`, `tenantId`, `tenantSchema`, `user`, `apiBase`) y debe devolver el resultado de `tool({...})` del paquete `ai` (con `zod` para el `inputSchema`). Si el `name` ya lo usa otra tool (del core o de otro plugin), el registro se ignora — nunca sobreescribe una tool ya presente. Si tu tool crea o modifica algo, pásale `needsApproval: true` a `tool({...})` — el chat mostrará la misma tarjeta de confirmación que usan las acciones del core.
 
+## Permisos e identidad
+
+Un plugin es un usuario más de la empresa: tiene identidad propia y solo puede lo que la empresa le concedió.
+
+- **Su identidad.** Cada paquete tiene una cuenta propia en el servidor (`plugin:<plugin.id>`) que nunca abre sesión ni sale en Usuarios. Cuando el plugin llama a la API recibe un token corto (`kpt_…`, unos minutos) ligado a la empresa, al plugin y a la versión: la empresa es siempre la del token (otra `x-tenant-id` se ignora) y deja de valer en cuanto la empresa desactiva el plugin, cambia de versión o la versión se bloquea o se retira, sin esperar a que caduque. En la auditoría, lo que hace sale con su nombre (`plugin:<id>@<versión>`): también lo que escriben sus rutas, enganches, tareas y envíos.
+- **Qué puede.** En segundo plano, lo que pidió en `permissions` y la empresa le concedió al activarlo, más todos sus permisos propios. Cuando actúa por una persona (`ctx.api.forRequest`), la intersección de eso y lo que esa persona tiene en la empresa: ni un ADMIN pasa, a través del plugin, de lo concedido al plugin, y nadie consigue a través del plugin algo que no tiene. Sin `/item-costs` concedido, ninguna respuesta lleva costes.
+- **Lo que nunca puede**, aunque lo pida o se lo concedan: instalar o activar plugins, tokens de API, claves de desarrollo, usuarios, roles y permisos, copias de la empresa y ajustes de la plataforma o de seguridad; lo que saca datos saltándose `network` (webhooks, automatizaciones, correo saliente, IA, plantillas PDF, widgets del panel, la web pública y mensajería); y lo personal de quien mira (avisos, panel y perfil). Su token recibe 403 `PLUGIN_SCOPE_FORBIDDEN` en esas rutas; pedirlas en `permissions` hace que `plugin:pack` y `plugin:install` rechacen el paquete, y una ruta propia no puede gatearse con ellas.
+
+### Permisos propios
+
+Decláralos en `ownPermissions` del manifiesto. En cada servidor quedan como `/p/<shortId>/<id>`, y solo existen en las empresas que tienen activa una versión que los declara. Por defecto los tiene ADMIN; a los demás se los concede la empresa en Usuarios, agrupados bajo el plugin. Lo concedido se conserva si el plugin se apaga y vuelve a valer al reactivarlo. No se piden en `permissions`: el plugin ya los tiene.
+
+```json
+"ownPermissions": [{ "id": "aprobar", "label": "Aprobar etiquetas" }]
+```
+
+```ts
+export function init({ routes, names }: PluginContext) {
+  // '/p/<shortId>/aprobar'; lanza si ownPermissions no declara 'aprobar'.
+  const aprobar = names.permission('aprobar');
+  routes.register('POST /etiquetas/:id/aprobar', aprobar, async (req, res) => {
+    // Solo llega quien tiene /p/<shortId>/aprobar con escritura en esta empresa.
+    res.json({ ok: true });
+  });
+}
+```
+
+Una ruta propia con un permiso del núcleo (`routes.register('GET /resumen', '/items', …)`) pide las dos cosas: que la persona lo tenga y que la empresa te lo haya concedido para esa acción (si no, 403 `PLUGIN_PERMISSION_NOT_GRANTED`). Un token de API (`tk_…`) no entra en las rutas de un plugin (403 `PLUGIN_ROUTE_TOKEN_FORBIDDEN`).
+
+### `context.api` — la API de Keirost con tu identidad
+
+La misma `/api` que usa la web, en este servidor, con un token del plugin emitido en cada llamada. Recorre lo mismo que una petición de la web: permisos, costes ocultos, idioma.
+
+- `api.forTenant(tenantId)` — en segundo plano (una tarea, `onActivate`): solo lo concedido al plugin y sus permisos propios.
+- `api.forRequest(req)` — por quien llamó a una ruta propia de esta versión, con el `req` tal cual lo recibió el handler: vale la intersección. Con una petición fabricada, de otra versión, de otro plugin o de un token de API lanza `PLUGIN_API_NO_ACTOR`.
+- Las dos lanzan `PLUGIN_TENANT_NOT_ACTIVE` si la empresa no tiene activa esta versión, y un cliente guardado lo vuelve a comprobar en cada llamada.
+- `get(ruta, query?)`, `post`, `put`, `patch` (`ruta, cuerpo?`) y `delete(ruta)`, con rutas que empiezan por `/api/`. Devuelven `{ status, ok, data }`: un 4xx/5xx no lanza. Lanzan `PLUGIN_API_UNAVAILABLE` con una ruta fuera de `/api/` o si el servidor aún no escucha, y `PLUGIN_API_FAILED` por un fallo de red o al pasar el tiempo límite de los plugins.
+
+```ts
+export function init({ routes, api, jobs }: PluginContext) {
+  routes.register('GET /rechazadas', '/sales/invoices', async (req, res) => {
+    // Por la persona que llama: no ve más facturas de las que ella ve.
+    const r = await api.forRequest(req).get('/api/sales/invoices', { fiscal: 'rejected' });
+    if (!r.ok) return res.status(r.status).json(r.data);
+    res.json(r.data);
+  });
+  jobs.register('resumen', async ({ tenantId }) => {
+    // En segundo plano: lo concedido al plugin.
+    const r = await api.forTenant(tenantId).get('/api/items');
+    if (!r.ok) throw new Error(`No se pudieron leer los artículos (${r.status})`);
+  });
+}
+```
+
+**No lo uses dentro de la transacción de un enganche** (`documents.on*`, `payments.on*`, `hooks`): la llamada abre otra conexión y podría quedarse esperando a filas que esa transacción tiene bloqueadas. Para eso está el `db` que recibe el enganche. `db.forTenant` y `factuApi` siguen dando acceso completo a la empresa a un plugin verificado; la frontera de los permisos es la API.
+
+En la fase 6, un plugin aislado (`@openfactu/plugin-sdk/sandbox`) recibirá este mismo cliente, con el mismo token y los mismos permisos.
+
 ## Componentes UI
 
 Los plugins pueden tener componentes React que se cargan en el ERP. Usa `@openfactu/ui` para los componentes:
@@ -321,7 +379,9 @@ Versión 2. Se valida al instalar (`plugin:pack` y `plugin:install` rechazan lo 
 - `jobs`: tareas periódicas, `[{ "id": "sync", "every": "15m" }]`. Ver [Tareas periódicas](#tareas-periódicas).
 - `secrets`: secretos y certificados que la empresa pone en Aplicaciones, `[{ "id": "apiKey", "kind": "text" | "certificate", "label": "Clave de la API" }]`. Ver [Secretos y certificados](#secretos-y-certificados).
 - Los `id` de `jobs` y de `secrets`: una letra y luego letras, números, `_` o `-`, hasta 40, sin repetir dentro de su lista. `every` es un número y `m`, `h` o `d` (`15m`, `2h`, `1d`; sin cero delante), y como mínimo `5m`.
-- `permissions`, `network` y `events` se guardan, pero esta versión del servidor todavía no los aplica.
+- `permissions`: lo que pides de Keirost, `[{ "path": "/items", "actions": ["read"] }]`. Solo rutas del catálogo del núcleo que un plugin puede tener: `plugin:pack` y `plugin:install` rechazan una que no existe, una de las que quedan siempre fuera de tu alcance y cualquier `/p/…` (el SDK ya rechaza esta última). La empresa lo acepta al activar. Ver [Permisos e identidad](#permisos-e-identidad).
+- `ownPermissions`: tus permisos propios, `[{ "id": "aprobar", "label": "Aprobar etiquetas", "hint": "Opcional" }]`. `id`: una minúscula y luego minúsculas, números o `-`, hasta 40, sin repetir; como mucho 50. `label` de 1 a 200 caracteres (puede ser una clave de tus traducciones, como `name`) y `hint` hasta 500.
+- `network` y `events` se guardan, pero esta versión del servidor todavía no los aplica.
 
 El zip se genera con `plugin:pack` (en la plataforma) y solo lleva el manifiesto, la entrada, `data/`, `i18n/`, `ui/`, `assets/` y `migrations/`.
 
