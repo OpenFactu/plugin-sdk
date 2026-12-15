@@ -499,6 +499,32 @@ export const init = ({ names, routes, db }: PluginContext) => {
 
 Un tipo de documento propio (`documents.register`) referencia sus tablas, creadas con `createTable`, con `pgTable(names.table('…'), …)` y esos mismos nombres en `headerPgName`/`linePgName`.
 
+### Consultas fuera de `init()`: `rows`, `firstRow` y los atajos de tipos
+
+Para no tener el SQL en las rutas, llévalo a un fichero propio que reciba `sql` y `names` del contexto (no se importan: tienen que ser los del servidor y llevar su `shortId`). `rows(cliente, consulta)` devuelve las filas y `firstRow(cliente, consulta)` la primera o `null`; el cliente es `req.tenantClient`, `await db.forTenant(id)` o el `tx` de una transacción, así que el mismo fichero sirve para rutas, enganches y tareas. `PluginNames`, `PluginSql` y `PluginDb` son los tipos de `names`, `db.ops.sql` y `db`:
+
+```typescript
+// src/notasRepo.ts
+import { rows, firstRow, type PluginNames, type PluginSql, type PluginDrizzleClient } from '@openfactu/plugin-sdk';
+
+export function notasRepo(sql: PluginSql, names: PluginNames) {
+  const notas = sql.identifier(names.table('notas'));
+  return {
+    listar: (db: PluginDrizzleClient) => rows<{ id: string; texto: string }>(db, sql`SELECT id, texto FROM ${notas}`),
+    crear: (db: PluginDrizzleClient, texto: string) =>
+      firstRow(db, sql`INSERT INTO ${notas} (texto) VALUES (${texto}) RETURNING *`),
+  };
+}
+
+// index.ts
+export const init = ({ names, routes, db }: PluginContext) => {
+  const repo = notasRepo(db.ops.sql, names);
+  routes.register('GET /notas', '/items', async (req, res) => res.json(await repo.listar(req.tenantClient)));
+};
+```
+
+El tipo de las filas (`rows<T>`) es lo que tú dices que son: nadie lo comprueba contra la base. El cliente y `sql` siguen siendo `any` porque este paquete no depende de `drizzle-orm`.
+
 ### Solo añaden, y una aplicada no se cambia
 
 - Ninguna operación borra, renombra ni cambia un tipo. Volver a una versión anterior no deshace nada, y desactivar el plugin tampoco toca los datos.

@@ -577,6 +577,18 @@ export interface PluginContext {
   };
 }
 
+// ── Atajos de tipos, para el código del plugin que vive fuera de init() ──
+
+/** `names` del contexto: `table`, `field` y `permission`. */
+export type PluginNames = PluginContext['names'];
+/** `db` del contexto: `forTenant`, `schema` y `ops`. */
+export type PluginDb = PluginContext['db'];
+/** El `sql` de `db.ops` (el de Drizzle del servidor). */
+export type PluginSql = PluginDb['ops']['sql'];
+
+// Ayudantes de consulta: rows() y firstRow().
+export * from './db';
+
 /** Contexto por-request que recibe la factory de `aiTools.register` — mismo
  * shape que `ChatToolContext` del server (tools/util.ts), tipado aquí de
  * forma standalone porque este paquete no depende de drizzle-orm. */
